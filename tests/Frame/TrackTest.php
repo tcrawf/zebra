@@ -25,8 +25,8 @@ use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 use Tcrawf\Zebra\Uuid\Uuid;
 use Tcrawf\Zebra\Uuid\UuidInterface;
-use bovigo\vfs\vfsStream;
-use bovigo\vfs\vfsStreamDirectory;
+use org\bovigo\vfs\vfsStream;
+use org\bovigo\vfs\vfsStreamDirectory;
 
 class TrackTest extends TestCase
 {

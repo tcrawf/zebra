@@ -10,8 +10,8 @@ use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Tester\CommandTester;
 use Tcrawf\Zebra\Command\ConfigCommand;
 use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
-use bovigo\vfs\vfsStream;
-use bovigo\vfs\vfsStreamDirectory;
+use org\bovigo\vfs\vfsStream;
+use org\bovigo\vfs\vfsStreamDirectory;
 
 class ConfigCommandTest extends TestCase
 {

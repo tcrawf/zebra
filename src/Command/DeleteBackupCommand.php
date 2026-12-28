@@ -159,7 +159,7 @@ class DeleteBackupCommand extends Command
             try {
                 $timestamp = Carbon::createFromFormat('Y-m-d_H-i-s', $timestampPart, 'UTC');
 
-                if ($timestamp !== false) {
+                if ($timestamp !== null) {
                     $displayName = sprintf(
                         '[%s] %s (%s)',
                         $type,
@@ -236,7 +236,7 @@ class DeleteBackupCommand extends Command
             try {
                 $timestamp = Carbon::createFromFormat('Y-m-d_H-i-s', $timestampPart, 'UTC');
 
-                if ($timestamp !== false && $timestamp->lt($cutoffDate)) {
+                if ($timestamp !== null && $timestamp->lt($cutoffDate)) {
                     $oldBackups[] = [
                         'path' => $backupFile,
                         'filename' => $filename,

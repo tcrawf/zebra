@@ -299,7 +299,7 @@ class RestoreCommand extends Command
             $timestampPart = str_replace([$prefix, '-UTC.json'], '', $filename);
             $timestamp = Carbon::createFromFormat('Y-m-d_H-i-s', $timestampPart, 'UTC');
 
-            if ($timestamp !== false) {
+            if ($timestamp !== null) {
                 $displayName = sprintf(
                     '%s (%s)',
                     $filename,

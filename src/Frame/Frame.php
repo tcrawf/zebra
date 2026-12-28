@@ -290,7 +290,7 @@ class Frame implements FrameInterface
         if ($this->stopTime === null) {
             return null;
         }
-        return $this->stopTime->diffInSeconds($this->startTime);
+        return (int) $this->startTime->diffInSeconds($this->stopTime, true);
     }
 
     public function toArray(): array

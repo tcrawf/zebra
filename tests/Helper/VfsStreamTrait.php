@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Tests\Helper;
 
-use bovigo\vfs\vfsStream;
-use bovigo\vfs\vfsStreamDirectory;
+use org\bovigo\vfs\vfsStream;
+use org\bovigo\vfs\vfsStreamDirectory;
 
 /**
  * Trait for setting up vfsStream virtual file system in tests.

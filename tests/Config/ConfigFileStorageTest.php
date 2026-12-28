@@ -6,8 +6,8 @@ namespace Tcrawf\Zebra\Tests\Config;
 
 use PHPUnit\Framework\TestCase;
 use Tcrawf\Zebra\Config\ConfigFileStorage;
-use bovigo\vfs\vfsStream;
-use bovigo\vfs\vfsStreamDirectory;
+use org\bovigo\vfs\vfsStream;
+use org\bovigo\vfs\vfsStreamDirectory;
 
 class ConfigFileStorageTest extends TestCase
 {

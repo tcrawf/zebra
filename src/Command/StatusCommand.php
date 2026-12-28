@@ -120,7 +120,7 @@ class StatusCommand extends Command
     {
         $now = \Carbon\Carbon::now()->utc();
         $startTime = $frame->startTime;
-        $elapsedSeconds = $now->diffInSeconds($startTime);
+        $elapsedSeconds = (int) $startTime->diffInSeconds($now, true);
 
         $hours = floor($elapsedSeconds / 3600);
         $minutes = floor(($elapsedSeconds % 3600) / 60);
