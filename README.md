@@ -126,11 +126,11 @@ TZ=Europe/Zurich
 Where Zebra looks for the file depends on how you run it:
 
 - `bin/zebra`: in the project root
-- Installed PHAR: in the directory you run `zebra` from
+- Installed PHAR: `~/.config/zebra/.env`
 
-Environment variables take precedence over `.env` file values.
+Environment variables take precedence over `.env` file values. Zebra reads only its own settings from the file and ignores all others.
 
-**Security**: Because the PHAR reads `.env` from the current directory, export all three variables in your shell. Otherwise a `.env` file in a directory you do not trust could redirect API requests, including your token, to another server.
+The PHAR does not read a `.env` file from the current directory, because a file in a directory you do not trust could redirect API requests, including your token, to another server. The file contains your token, so make it readable for you only: `chmod 600 ~/.config/zebra/.env`.
 
 For a list of valid timezone identifiers, see: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
 
@@ -495,7 +495,11 @@ If you get errors about missing `ZEBRA_TOKEN`, `ZEBRA_BASE_URI`, or `TZ`:
 If running from PHAR:
 
 - Ensure the PHAR file has execute permissions: `chmod +x build/zebra`
-- Export the environment variables, or have a `.env` file in the current working directory
+- Export the environment variables, or put them into `~/.config/zebra/.env`
+
+### Damaged Data Files
+
+If a command stops with the message that a file is damaged, Zebra could not read one of its data files. It leaves the file unchanged, so that nothing gets lost. Repair the JSON by hand, or restore your data with `zebra restore`.
 
 ### Backup Issues
 
