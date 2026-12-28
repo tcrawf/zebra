@@ -18,18 +18,11 @@ class CompleteCommandTest extends TaskCommandTestCase
     {
         parent::setUp();
         $this->command = new CompleteCommand($this->tasks, $this->autocompletion);
-        // Standalone on purpose, see testRunsInsideApplication()
         $this->tester = new CommandTester($this->command);
     }
 
     public function testRunsInsideApplication(): void
     {
-        $this->markTestSkipped(
-            'Known bug: the -n shortcut of --note collides with the global --no-interaction, '
-            . 'so task:complete always fails. Remove this line once the shortcut is changed.'
-        );
-
-        // @phpstan-ignore deadCode.unreachable
         $this->saveTask();
         $this->assertSame(0, $this->setupCommandTester($this->command)->execute(['uuid' => self::UUID]));
     }

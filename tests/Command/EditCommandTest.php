@@ -1530,4 +1530,16 @@ class EditCommandTest extends TestCase
         // to use a more sophisticated mocking approach or refactor to inject input handler.
         // For now, we'll rely on the test editor script approach which doesn't require STDIN.
     }
+
+    public function testCompletedFrameCannotLoseItsStopTime(): void
+    {
+        $this->frameRepository->method('get')->willReturn($this->frame);
+        $this->frameRepository->method('getCurrent')->willReturn(null);
+        $this->frameRepository->expects($this->never())->method('update');
+
+        $this->commandTester->execute(['frame' => $this->frame->uuid, '--stop' => ''], ['interactive' => false]);
+
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('must have a stop time', $this->commandTester->getDisplay());
+    }
 }

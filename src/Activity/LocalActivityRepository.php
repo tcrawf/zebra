@@ -26,8 +26,17 @@ class LocalActivityRepository implements LocalActivityRepositoryInterface
      */
     public function __construct(
         private readonly LocalProjectRepositoryInterface $projectRepository,
-        private readonly ?FrameRepositoryInterface $frameRepository = null
+        private ?FrameRepositoryInterface $frameRepository = null
     ) {
+    }
+
+    /**
+     * Set the frame repository after construction, because it depends on the activity repositories itself.
+     * Without it, the frames of an activity are unknown and do not protect it from being deleted.
+     */
+    public function setFrameRepository(FrameRepositoryInterface $frameRepository): void
+    {
+        $this->frameRepository = $frameRepository;
     }
 
     /**

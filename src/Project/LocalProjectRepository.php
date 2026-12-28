@@ -115,6 +115,7 @@ class LocalProjectRepository implements LocalProjectRepositoryInterface
 
     /**
      * Get a local project by activity entity key.
+     * Includes inactive projects, because time was tracked on them before they were closed.
      *
      * @param EntityKeyInterface $activityEntityKey The activity's entity key
      * @return ProjectInterface|null
@@ -130,7 +131,7 @@ class LocalProjectRepository implements LocalProjectRepositoryInterface
         }
 
         $activityUuidString = $activityEntityKey->id->getHex();
-        $projects = $this->all();
+        $projects = $this->all([]);
 
         return array_find(
             $projects,

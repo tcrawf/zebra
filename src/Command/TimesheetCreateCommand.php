@@ -202,7 +202,8 @@ class TimesheetCreateCommand extends Command
         if (ctype_digit($identifier)) {
             $entityKey = EntityKey::zebra((int) $identifier);
             $activity = $this->activityRepository->get($entityKey);
-            if ($activity !== null) {
+            // get() returns activities of closed projects as well, no time can be booked on them
+            if ($activity !== null && $this->isInActiveProject($activity)) {
                 return $activity;
             }
         }
@@ -241,6 +242,19 @@ class TimesheetCreateCommand extends Command
         $selectedOption = $io->askQuestion($question);
 
         return $activityMap[$selectedOption] ?? null;
+    }
+
+    /**
+     * Check whether an activity belongs to an active project.
+     */
+    private function isInActiveProject(ActivityInterface $activity): bool
+    {
+        $entityKey = $activity->entityKey->toString();
+
+        return array_any(
+            $this->activityRepository->all(),
+            static fn(ActivityInterface $active): bool => $active->entityKey->toString() === $entityKey
+        );
     }
 
     /**

@@ -106,7 +106,7 @@ class Application extends SymfonyApplication
 
         // Initialize activity repositories
         $zebraActivityRepository = new ZebraActivityRepository($this->zebraProjectRepository);
-        $localActivityRepository = new LocalActivityRepository($localProjectRepository, null);
+        $localActivityRepository = new LocalActivityRepository($localProjectRepository);
         $this->activityRepository = new ActivityRepository($localActivityRepository, $zebraActivityRepository);
 
         // Initialize frame repository with activity repository and user repository
@@ -116,6 +116,8 @@ class Application extends SymfonyApplication
             $this->activityRepository,
             $this->userRepository
         );
+        // Set afterwards because the frame repository itself needs the activity repositories
+        $localActivityRepository->setFrameRepository($this->frameRepository);
         $this->timezoneFormatter = new TimezoneFormatter();
         $this->reportService = new ReportService($this->projectRepository, $this->timezoneFormatter);
 

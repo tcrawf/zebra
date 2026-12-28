@@ -170,7 +170,7 @@ class DeleteActivityCommand extends Command
 
     protected function shouldIncludeInactiveProjects(): bool
     {
-        return false;
+        return true;
     }
 
     public function complete(CompletionInput $input, CompletionSuggestions $suggestions): void

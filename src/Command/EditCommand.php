@@ -51,7 +51,12 @@ class EditCommand extends Command
             ->addArgument('frame', InputArgument::OPTIONAL, 'Frame UUID or index (-1 for last, -2 for second-to-last)')
             ->addOption('editor', null, InputOption::VALUE_OPTIONAL, 'Editor command (default: $EDITOR or $VISUAL)')
             ->addOption('start', null, InputOption::VALUE_REQUIRED, 'Start time in local timezone')
-            ->addOption('stop', null, InputOption::VALUE_REQUIRED, 'Stop time in local timezone (empty to clear)')
+            ->addOption(
+                'stop',
+                null,
+                InputOption::VALUE_REQUIRED,
+                'Stop time in local timezone (empty to clear, only for the current frame)'
+            )
             ->addOption('activity', 'a', InputOption::VALUE_REQUIRED, 'Activity alias or ID')
             ->addOption('description', 'd', InputOption::VALUE_REQUIRED, 'Description/notes')
             ->addOption('individual', null, InputOption::VALUE_NONE, 'Set frame as individual (no role)')
@@ -227,13 +232,13 @@ class EditCommand extends Command
                 // For current (active) frames, stop time is optional
                 // If stop time is provided for current frame, it will stop the frame
                 // If stop time is not provided, frame remains active
-                if ($isCurrentFrame && $stopTime === null) {
-                    // Current frame remains active - no stop time
-                } elseif ($stopTime !== null) {
-                    // Validate stop time is after start time (for completed frames or when stopping current)
-                    if ($stopTime->lt($startTime)) {
-                        throw new \RuntimeException('Stop time must be after start time.');
-                    }
+                if (!$isCurrentFrame && $stopTime === null) {
+                    throw new \RuntimeException('A completed frame must have a stop time.');
+                }
+
+                // Validate stop time is after start time (for completed frames or when stopping current)
+                if ($stopTime !== null && $stopTime->lt($startTime)) {
+                    throw new \RuntimeException('Stop time must be after start time.');
                 }
 
                 // Validate times are not in the future
@@ -395,6 +400,10 @@ class EditCommand extends Command
         $stopOption = $input->getOption('stop');
         if ($stopOption !== null) {
             if ($stopOption === '') {
+                if (!$isCurrentFrame) {
+                    $io->error('A completed frame must have a stop time. Use "restart" to continue its activity.');
+                    return Command::FAILURE;
+                }
                 $stopTime = null;
             } else {
                 try {

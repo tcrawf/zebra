@@ -136,6 +136,7 @@ class ZebraProjectRepository implements ZebraProjectRepositoryInterface
 
     /**
      * Get a Zebra project by activity entity key.
+     * Includes inactive projects, because time was tracked on them before they were closed.
      *
      * @param EntityKeyInterface $activityEntityKey The activity's entity key
      * @return ProjectInterface|null
@@ -150,7 +151,7 @@ class ZebraProjectRepository implements ZebraProjectRepositoryInterface
             return null;
         }
 
-        $projects = $this->all();
+        $projects = $this->all([]);
         return array_find(
             $projects,
             static fn($project) => array_any(

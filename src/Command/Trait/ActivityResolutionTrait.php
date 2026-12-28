@@ -40,7 +40,7 @@ trait ActivityResolutionTrait
             try {
                 $entityKey = EntityKey::local($identifier);
                 $activity = $this->getActivityRepository()->get($entityKey);
-                if ($activity !== null) {
+                if ($activity !== null && $this->isSelectable($activity)) {
                     return $activity;
                 }
             } catch (\InvalidArgumentException $e) {
@@ -52,7 +52,7 @@ trait ActivityResolutionTrait
         if (ctype_digit($identifier)) {
             $entityKey = EntityKey::zebra((int) $identifier);
             $activity = $this->getActivityRepository()->get($entityKey);
-            if ($activity !== null) {
+            if ($activity !== null && $this->isSelectable($activity)) {
                 return $activity;
             }
         }
@@ -101,6 +101,20 @@ trait ActivityResolutionTrait
 
         // Multiple matches found, group by project and prompt user to select
         return $this->promptForActivitySelection($allMatches, $identifier, $io);
+    }
+
+    /**
+     * Check whether an activity that was found by its ID can be used, i.e. that its project is not closed.
+     */
+    private function isSelectable(ActivityInterface $activity): bool
+    {
+        if ($this->shouldIncludeInactiveProjects()) {
+            return true;
+        }
+
+        $project = $this->getProjectRepository()->get($activity->projectEntityKey);
+
+        return $project === null || $project->status === 1;
     }
 
     /**

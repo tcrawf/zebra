@@ -98,6 +98,15 @@ class ActivityResolutionTraitTest extends TestCase
         $this->assertStringContainsString('number between 1 and 2', $this->output->fetch());
     }
 
+    public function testActivityOfClosedProjectIsOnlyFoundByIdWhenAllowed(): void
+    {
+        $activity = $this->activity(42, 'Coding');
+        $closed = $this->project(100, 'Closed', [$activity], 0);
+
+        $this->assertNull($this->resolve('42', [$activity], [], [$closed]));
+        $this->assertSame($activity, $this->resolve('42', [$activity], [], [$closed], includeInactive: true));
+    }
+
     /**
      * @param array<Activity> $known Activities that can be found by alias or key
      * @param array<Activity> $aliasMatches

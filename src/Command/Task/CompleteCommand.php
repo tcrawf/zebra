@@ -39,7 +39,7 @@ class CompleteCommand extends Command
             )
             ->addOption(
                 'note',
-                'n',
+                null,
                 InputOption::VALUE_REQUIRED,
                 'Completion note'
             )

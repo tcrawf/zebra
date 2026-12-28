@@ -400,4 +400,12 @@ class ActivitiesCommand extends Command
             $this->autocompletion->suggest($input, $suggestions);
         }
     }
+
+    /**
+     * Activities of closed projects can be edited.
+     */
+    protected function shouldIncludeInactiveProjects(): bool
+    {
+        return true;
+    }
 }
