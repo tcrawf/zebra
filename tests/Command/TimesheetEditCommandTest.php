@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tcrawf\Zebra\Tests\Command;
 
 use Carbon\Carbon;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\MockObject\MockObject;
 use Symfony\Component\Console\Application;
@@ -19,8 +20,10 @@ use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Timesheet\Timesheet;
 use Tcrawf\Zebra\Timesheet\TimesheetFactory;
+use Tcrawf\Zebra\Timesheet\TimesheetInterface;
 use Tcrawf\Zebra\Timesheet\ZebraTimesheetRepositoryInterface;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
+use Tcrawf\Zebra\Tests\Helper\TestEditorHelper;
 use Tcrawf\Zebra\Tests\Helper\TestEntityFactory;
 use Tcrawf\Zebra\Uuid\Uuid;
 
@@ -736,5 +739,128 @@ class TimesheetEditCommandTest extends TestCase
 
         $this->assertEquals(0, $this->commandTester->getStatusCode());
         $this->assertStringContainsString('Timesheet updated successfully', $this->commandTester->getDisplay());
+    }
+
+    // -------------------------------------------------------------------------
+    // Editor-based editing tests
+    // -------------------------------------------------------------------------
+
+    public function testEditorChangesArePersistedAndIdentityIsKept(): void
+    {
+        $timesheet = $this->storedTimesheet();
+        $saved = $this->captureSave();
+        $this->userRepository->method('getCurrentUserRoles')->willReturn([$this->role]);
+        $this->userRepository->method('getCurrentUserRoleById')->willReturn($this->role);
+
+        $this->assertSame(0, $this->editWith('custom', (string) json_encode([
+            'description' => 'New text',
+            'clientDescription' => 'For the client',
+            'time' => 2.75,
+            'date' => '2026-03-29',
+            'isIndividual' => true,
+            'role_id' => null,
+            'doNotSync' => true,
+        ])));
+
+        $result = $saved->getArrayCopy()[0];
+        $this->assertSame($timesheet->uuid, $result->uuid);
+        $this->assertSame(['aaaaaaa1'], $result->frameUuids);
+        $this->assertSame('New text', $result->description);
+        $this->assertSame('For the client', $result->clientDescription);
+        $this->assertSame(2.75, $result->time);
+        $this->assertSame('2026-03-29', $result->date->format('Y-m-d'));
+        $this->assertTrue($result->individualAction);
+        $this->assertNull($result->role);
+        $this->assertTrue($result->doNotSync);
+    }
+
+    #[DataProvider('invalidEditorContentProvider')]
+    public function testInvalidEditorContentIsNeverSaved(string $content, string $message): void
+    {
+        $this->storedTimesheet();
+        $this->timesheetRepository->expects($this->never())->method('save');
+        $this->timesheetRepository->expects($this->never())->method('update');
+
+        // Second editor session returns the content unchanged, which ends the retry loop
+        $this->commandTester->setInputs(['', '']);
+        $this->assertSame(0, $this->editWith('sequence', [$content, null]));
+
+        $this->assertStringContainsString($message, $this->commandTester->getDisplay());
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function invalidEditorContentProvider(): array
+    {
+        return [
+            'broken JSON' => ['{"time": ', 'Invalid JSON'],
+            'missing date' => ['{"time": 1}', 'Date is required'],
+            'missing time' => ['{"date": "2026-01-05"}', 'Time is required'],
+            'time not a quarter hour' => ['{"date": "2026-01-05", "time": 1.1}', 'multiple of 0.25'],
+            'zero time' => ['{"date": "2026-01-05", "time": 0}', 'must be positive'],
+            'negative time' => ['{"date": "2026-01-05", "time": -1}', 'must be positive'],
+            'blank description' => [
+                '{"date": "2026-01-05", "time": 1, "description": " "}',
+                'Description cannot be empty',
+            ],
+            'unknown activity' => [
+                '{"date": "2026-01-05", "time": 1, "activity": {"key": {"source": "zebra", "id": "99"}}}',
+                "'99' not found",
+            ],
+            'role on individual timesheet' => [
+                '{"date": "2026-01-05", "time": 1, "isIndividual": true, "role_id": 1}',
+                'Cannot set role_id for individual timesheets',
+            ],
+        ];
+    }
+
+    private function storedTimesheet(): Timesheet
+    {
+        $this->timesheet = TimesheetFactory::create(
+            $this->activity,
+            'Test Description',
+            null,
+            1.5,
+            '2026-01-05',
+            $this->role,
+            false,
+            ['aaaaaaa1']
+        );
+        $this->timesheetRepository->method('get')->willReturn($this->timesheet);
+
+        return $this->timesheet;
+    }
+
+    /**
+     * @return \ArrayObject<int, TimesheetInterface>
+     */
+    private function captureSave(): \ArrayObject
+    {
+        $saved = new \ArrayObject();
+        $this->timesheetRepository->expects($this->once())->method('save')->willReturnCallback(
+            static function (TimesheetInterface $timesheet) use ($saved): void {
+                $saved->append($timesheet);
+            }
+        );
+
+        return $saved;
+    }
+
+    /**
+     * @param string|array<string|null> $content
+     */
+    private function editWith(string $mode, string|array $content): int
+    {
+        $editor = TestEditorHelper::createTestEditorScript($mode, $content);
+        try {
+            return $this->commandTester->execute([
+                'timesheet' => $this->timesheet->uuid,
+                '--editor' => $editor,
+            ]);
+        } finally {
+            @unlink($editor);
+            @unlink($editor . '.state');
+        }
     }
 }
