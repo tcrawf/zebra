@@ -49,7 +49,7 @@ class TimesheetMergeCommand extends Command
         $io = new SymfonyStyle($input, $output);
         $force = $input->getOption('force') === true;
 
-        $uuidStrings = $input->getArgument('timesheets');
+        $uuidStrings = array_values(array_unique($input->getArgument('timesheets')));
 
         if (count($uuidStrings) < 2) {
             $io->error('At least 2 timesheet UUIDs are required for merging');
@@ -109,12 +109,34 @@ class TimesheetMergeCommand extends Command
             }
         }
 
+        // Validate all timesheets have the same sync setting
+        foreach ($timesheets as $timesheet) {
+            if ($timesheet->doNotSync !== $timesheets[0]->doNotSync) {
+                $io->error('Timesheets that are synced and timesheets marked as "do not sync" cannot be merged.');
+                return Command::FAILURE;
+            }
+        }
+
+        // If one timesheet exists in Zebra it is kept, so that the next push updates its entry.
+        // Two entries in Zebra cannot be merged, one of them would remain and be billed twice.
+        $syncedTimesheets = array_values(array_filter(
+            $timesheets,
+            static fn($timesheet) => $timesheet->zebraId !== null
+        ));
+        if (count($syncedTimesheets) > 1) {
+            $io->error(
+                'More than one of these timesheets exists in Zebra. Merging them would leave entries behind there. ' .
+                'Edit one of them with "timesheet:edit" and delete the others with "timesheet:delete" instead.'
+            );
+            return Command::FAILURE;
+        }
+        $keptTimesheet = $syncedTimesheets[0] ?? $timesheets[0];
+
         // Display merge preview
         $io->writeln('<info>Timesheets to merge:</info>');
         $totalTime = 0.0;
         $descriptions = [];
         $allFrameUuids = [];
-        $hasZebraId = false;
 
         foreach ($timesheets as $timesheet) {
             $io->writeln(sprintf(
@@ -127,21 +149,22 @@ class TimesheetMergeCommand extends Command
             $totalTime += $timesheet->time;
             $descriptions[] = $timesheet->description;
             $allFrameUuids = array_merge($allFrameUuids, $timesheet->frameUuids);
-            if ($timesheet->zebraId !== null) {
-                $hasZebraId = true;
-            }
         }
 
         $io->writeln('');
         $io->writeln('<info>Merged timesheet will have:</info>');
         $io->writeln(sprintf('  Activity: %s', $timesheets[0]->activity->name));
         $io->writeln(sprintf('  Role: %s', $timesheets[0]->role !== null ? $timesheets[0]->role->name : 'Individual'));
-        $io->writeln(sprintf('  Date: %s', $timesheets[0]->date->format('Y-m-d')));
+        $io->writeln(sprintf('  Date: %s', $keptTimesheet->date->format('Y-m-d')));
         $io->writeln(sprintf('  Total Time: %.2f hours', $totalTime));
         $io->writeln(sprintf('  Combined Description: %s', implode(' | ', $descriptions)));
 
-        if ($hasZebraId) {
-            $io->warning('One or more timesheets are synced to Zebra. The merged timesheet will lose sync status.');
+        if ($keptTimesheet->zebraId !== null) {
+            $io->note(sprintf(
+                'Timesheet %s exists in Zebra (ID %d). Push the merged timesheet to update it there.',
+                $keptTimesheet->uuid,
+                $keptTimesheet->zebraId
+            ));
         }
 
         $io->writeln('');
@@ -166,7 +189,6 @@ class TimesheetMergeCommand extends Command
 
         // Merge timesheets
         try {
-            $firstTimesheet = $timesheets[0];
             $mergedDescription = implode(' | ', $descriptions);
 
             // Combine client descriptions if they exist
@@ -178,15 +200,7 @@ class TimesheetMergeCommand extends Command
             }
             $mergedClientDescription = !empty($clientDescriptions) ? implode(' | ', $clientDescriptions) : null;
 
-            // Use the earliest updatedAt
-            $earliestUpdatedAt = $firstTimesheet->updatedAt;
-            foreach ($timesheets as $timesheet) {
-                if ($timesheet->updatedAt->lt($earliestUpdatedAt)) {
-                    $earliestUpdatedAt = $timesheet->updatedAt;
-                }
-            }
-
-        // Validate total time is a multiple of 0.25
+            // Validate total time is a multiple of 0.25
             $remainder = fmod($totalTime * 100, 25);
             if (abs($remainder) > 0.0001) {
                 $io->error(
@@ -204,38 +218,40 @@ class TimesheetMergeCommand extends Command
                 return Command::FAILURE;
             }
 
-        // Remove duplicate frame UUIDs
+            // Remove duplicate frame UUIDs
             $uniqueFrameUuids = array_values(array_unique($allFrameUuids));
 
-        // Create merged timesheet using the first UUID
+            // Create merged timesheet, it replaces the kept one
             $mergedTimesheet = TimesheetFactory::create(
-                $firstTimesheet->activity,
+                $keptTimesheet->activity,
                 $mergedDescription,
                 $mergedClientDescription,
                 $totalTime,
-                $firstTimesheet->date,
-                $firstTimesheet->role,
-                $firstTimesheet->individualAction,
+                $keptTimesheet->date,
+                $keptTimesheet->role,
+                $keptTimesheet->individualAction,
                 $uniqueFrameUuids,
-                null, // zebraId - set to null since we're merging
-                $earliestUpdatedAt,
-                Uuid::fromHex($firstTimesheet->uuid), // Use first UUID
-                false // doNotSync
+                $keptTimesheet->zebraId,
+                null, // The current time makes sure that the next push updates Zebra
+                Uuid::fromHex($keptTimesheet->uuid),
+                $keptTimesheet->doNotSync
             );
 
             // Save the merged timesheet
             $this->timesheetRepository->save($mergedTimesheet);
 
             // Delete the other timesheets
-            for ($i = 1; $i < count($timesheets); $i++) {
-                $this->timesheetRepository->remove($timesheets[$i]->uuid);
+            foreach ($timesheets as $timesheet) {
+                if ($timesheet->uuid !== $keptTimesheet->uuid) {
+                    $this->timesheetRepository->remove($timesheet->uuid);
+                }
             }
 
             $io->success(
                 sprintf(
                     'Successfully merged %d timesheets into %s',
                     count($timesheets),
-                    $firstTimesheet->uuid
+                    $keptTimesheet->uuid
                 )
             );
 

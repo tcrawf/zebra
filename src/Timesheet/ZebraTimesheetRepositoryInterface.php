@@ -13,11 +13,13 @@ interface ZebraTimesheetRepositoryInterface extends TimesheetRepositoryReadInter
     /**
      * Create a new timesheet in Zebra via API.
      * POSTs the timesheet to Zebra and returns the updated timesheet with zebraId.
+     * If the same entry exists in Zebra already and is not linked, it is used instead of creating a second one.
      *
      * @param TimesheetInterface $timesheet The timesheet to create
+     * @param array<int> $linkedZebraIds Zebra IDs that belong to other local timesheets
      * @return TimesheetInterface The updated timesheet with zebraId and remote data
      */
-    public function create(TimesheetInterface $timesheet): TimesheetInterface;
+    public function create(TimesheetInterface $timesheet, array $linkedZebraIds = []): TimesheetInterface;
 
     /**
      * Update an existing timesheet in Zebra via API.

@@ -285,4 +285,28 @@ class TimesheetSyncServiceTest extends TestCase
 
         $this->assertEmpty($result);
     }
+
+    public function testPushPassesZebraIdsOfOtherTimesheets(): void
+    {
+        $create = fn(int|null $zebraId) => TimesheetFactory::create(
+            $this->activity,
+            'Same description',
+            null,
+            1.0,
+            '2026-03-10',
+            $this->role,
+            false,
+            [],
+            $zebraId
+        );
+        $local = $create(null);
+        $this->localRepository->method('all')->willReturn([$create(7), $local]);
+        $this->zebraRepository
+            ->expects($this->once())
+            ->method('create')
+            ->with($local, [7])
+            ->willReturn($create(8));
+
+        $this->assertSame(8, $this->syncService->pushLocalToZebra($local)?->zebraId);
+    }
 }

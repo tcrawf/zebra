@@ -40,7 +40,11 @@ class TimesheetSyncService implements TimesheetSyncServiceInterface
     ): ?TimesheetInterface {
         if ($timesheet->zebraId === null) {
             // Create new timesheet in Zebra (no confirmation needed for creates)
-            $updatedTimesheet = $this->zebraRepository->create($timesheet);
+            $linkedZebraIds = array_values(array_filter(array_map(
+                static fn(TimesheetInterface $local): ?int => $local->zebraId,
+                $this->localRepository->all()
+            )));
+            $updatedTimesheet = $this->zebraRepository->create($timesheet, $linkedZebraIds);
         } else {
             // Update existing timesheet in Zebra (requires confirmation)
             if ($confirmationCallback === null) {

@@ -12,9 +12,11 @@ use Tcrawf\Zebra\Activity\Activity;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Client\ZebraApiException;
 use Tcrawf\Zebra\EntityKey\EntityKey;
+use Tcrawf\Zebra\Exception\TrackException;
 use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Timesheet\TimesheetApiServiceInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetFactory;
+use Tcrawf\Zebra\Timesheet\TimesheetInterface;
 use Tcrawf\Zebra\Timesheet\ZebraTimesheetRepository;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 
@@ -463,5 +465,97 @@ class ZebraTimesheetRepositoryTest extends TestCase
 
         // Should only include valid timesheet
         $this->assertCount(1, $result);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function createEntry(int $id, float $time = 2.5): array
+    {
+        return [
+            'id' => $id,
+            'occupation_id' => 123,
+            'date' => '2024-01-15',
+            'time' => $time,
+            'description' => 'Test description',
+            'role_id' => 1,
+        ];
+    }
+
+    private function createLocalTimesheet(): TimesheetInterface
+    {
+        return TimesheetFactory::create(
+            $this->activity,
+            'Test description',
+            null,
+            2.5,
+            '2024-01-15',
+            $this->role,
+            false,
+            ['abcdef12']
+        );
+    }
+
+    public function testCreateUsesEntryOfInterruptedPush(): void
+    {
+        $this->activityRepo->method('get')->willReturn($this->activity);
+        $this->apiService
+            ->method('fetchAll')
+            ->with(['start_date' => '2024-01-15', 'end_date' => '2024-01-15'])
+            ->willReturn([7 => $this->createEntry(7)]);
+        $this->apiService->expects($this->never())->method('create');
+
+        $this->assertSame(7, $this->repository->create($this->createLocalTimesheet())->zebraId);
+    }
+
+    public function testCreateDoesNotUseLinkedOrDifferentEntries(): void
+    {
+        $this->activityRepo->method('get')->willReturn($this->activity);
+        $this->apiService->method('fetchAll')->willReturn([
+            7 => $this->createEntry(7),
+            8 => $this->createEntry(8, 1.0),
+        ]);
+        $this->apiService
+            ->expects($this->once())
+            ->method('create')
+            ->willReturn(['success' => true, 'data' => ['timesheet' => $this->createEntry(9)]]);
+
+        $this->assertSame(9, $this->repository->create($this->createLocalTimesheet(), [7])->zebraId);
+    }
+
+    public function testCreateFindsNewEntryWhenResponseHasNoId(): void
+    {
+        $this->activityRepo->method('get')->willReturn($this->activity);
+        $old = $this->createEntry(7);
+        $this->apiService
+            ->method('fetchAll')
+            ->willReturnOnConsecutiveCalls([7 => $old], [7 => $old, 9 => $this->createEntry(9)]);
+        $this->apiService->method('create')->willReturn(['success' => true, 'data' => null]);
+
+        $this->assertSame(9, $this->repository->create($this->createLocalTimesheet(), [7])->zebraId);
+    }
+
+    public function testCreateKeepsIdWhenResponseCannotBeConverted(): void
+    {
+        $this->activityRepo->method('get')->willReturn(null);
+        $this->apiService->method('create')->willReturn(['success' => true, 'data' => ['id' => '9']]);
+        $this->apiService->method('fetchById')->willThrowException(new ZebraApiException('Timeout'));
+        $timesheet = $this->createLocalTimesheet();
+
+        $created = $this->repository->create($timesheet);
+
+        $this->assertSame(9, $created->zebraId);
+        $this->assertSame($timesheet->uuid, $created->uuid);
+        $this->assertSame(['abcdef12'], $created->frameUuids);
+    }
+
+    public function testCreateFailsWhenNewEntryCannotBeFound(): void
+    {
+        $this->apiService->method('fetchAll')->willReturn([]);
+        $this->apiService->method('create')->willReturn(['success' => true, 'data' => null]);
+
+        $this->expectException(TrackException::class);
+        $this->expectExceptionMessage('Check Zebra before you push it again');
+        $this->repository->create($this->createLocalTimesheet());
     }
 }
