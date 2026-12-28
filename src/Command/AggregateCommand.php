@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tcrawf\Zebra\Command;
 
 use Carbon\Carbon;
+use Carbon\CarbonInterface;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Helper\Table;
 use Symfony\Component\Console\Input\InputInterface;
@@ -18,6 +19,7 @@ use Tcrawf\Zebra\Command\Trait\FormattingTrait;
 use Tcrawf\Zebra\Command\Trait\PagerTrait;
 use Tcrawf\Zebra\Command\Trait\ProjectNameHelperTrait;
 use Tcrawf\Zebra\EntityKey\EntitySource;
+use Tcrawf\Zebra\Frame\FrameDuration;
 use Tcrawf\Zebra\Frame\FrameInterface;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
@@ -174,17 +176,20 @@ class AggregateCommand extends Command
         // Convert to local timezone for day boundary calculations
         $fromLocal = $this->timezoneFormatter->toLocal($from);
         $toLocal = $this->timezoneFormatter->toLocal($to);
-        $current = $fromLocal->copy();
+        $current = $fromLocal->copy()->startOfDay();
 
         while ($current->lte($toLocal)) {
-            $dayStart = $current->copy()->startOfDay();
-            $dayEnd = $current->copy()->endOfDay();
+            // The first and the last day can be partial
+            $dayStart = $current->copy()->startOfDay()->max($fromLocal)->copy();
+            $dayEnd = $current->copy()->endOfDay()->min($toLocal)->copy();
 
-            // Filter frames for this day (comparing local times)
-            $dayFrames = array_filter($frames, function ($frame) use ($dayStart, $dayEnd) {
-                $frameStart = $this->timezoneFormatter->toLocal($frame->startTime);
-                return $frameStart->gte($dayStart) && $frameStart->lte($dayEnd);
-            });
+            // Filter frames for this day, including those that started on the day before
+            $dayFrames = array_filter(
+                $frames,
+                static fn($frame) => $frame->isActive()
+                    ? $frame->startTime->gte($dayStart) && $frame->startTime->lte($dayEnd)
+                    : FrameDuration::within($frame, $dayStart, $dayEnd) !== null
+            );
 
             if (!empty($dayFrames)) {
                 // Sort frames by start time for consistent aggregation
@@ -328,7 +333,11 @@ class AggregateCommand extends Command
             $lines = array_merge($lines, $dayLines);
 
             // Add subtotals
-            $subtotals = $this->calculateSubtotals($report['frames'] ?? []);
+            $subtotals = $this->calculateSubtotals(
+                $report['frames'] ?? [],
+                $report['timespan']['from'],
+                $report['timespan']['to']
+            );
             $lines[] = sprintf('Local activities: %s', $this->formatDurationWithoutSeconds($subtotals['local']));
             $lines[] = sprintf('Zebra activities: %s', $this->formatDurationWithoutSeconds($subtotals['zebra']));
             $lines[] = sprintf('Total activities: %s', $this->formatDurationWithoutSeconds($subtotals['total']));
@@ -344,15 +353,17 @@ class AggregateCommand extends Command
      * Calculate subtotals for local, zebra, and total activities.
      *
      * @param array<FrameInterface> $frames
+     * @param CarbonInterface $from Start of the period
+     * @param CarbonInterface $to End of the period
      * @return array{local: int, zebra: int, total: int}
      */
-    private function calculateSubtotals(array $frames): array
+    private function calculateSubtotals(array $frames, CarbonInterface $from, CarbonInterface $to): array
     {
         $localTime = 0;
         $zebraTime = 0;
 
         foreach ($frames as $frame) {
-            $duration = $frame->getDuration();
+            $duration = FrameDuration::within($frame, $from, $to);
             if ($duration === null) {
                 continue; // Skip active frames
             }

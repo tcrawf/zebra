@@ -61,7 +61,7 @@ trait DateRangeParserTrait
 
             if ($toStr !== null) {
                 // Parse in local timezone, then convert to UTC
-                $to = Carbon::parse($toStr);
+                $to = $this->parseEndDate($toStr);
                 if ($this->shouldParseDatesInUtc()) {
                     $to = $to->utc();
                 }
@@ -73,6 +73,24 @@ trait DateRangeParserTrait
 
         // Convert to UTC for comparison with frames stored in UTC
         return [$from->utc(), $to->utc()];
+    }
+
+    /**
+     * Parse the --to option. A date without a time includes the whole day.
+     *
+     * @param string $value
+     * @return Carbon
+     */
+    private function parseEndDate(string $value): Carbon
+    {
+        $date = Carbon::parse($value);
+        $parts = date_parse($value);
+
+        $isDayName = in_array(strtolower(trim($value)), ['today', 'yesterday', 'tomorrow'], true)
+            || isset($parts['relative']['weekday']);
+        $isDateWithoutTime = $parts['hour'] === false && $parts['day'] !== false;
+
+        return $isDayName || $isDateWithoutTime ? $date->endOfDay() : $date;
     }
 
     /**

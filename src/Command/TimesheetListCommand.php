@@ -14,6 +14,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Trait\FormattingTrait;
 use Tcrawf\Zebra\EntityKey\EntitySource;
+use Tcrawf\Zebra\Frame\FrameDuration;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetDateHelper;
@@ -133,7 +134,7 @@ class TimesheetListCommand extends Command
         // Calculate total frame duration in seconds (not rounded)
         $totalFrameSeconds = 0;
         foreach ($zebraFrames as $frame) {
-            $duration = $frame->getDuration();
+            $duration = FrameDuration::within($frame, $dayStart, $dayEnd);
             if ($duration !== null) {
                 $totalFrameSeconds += $duration;
             }
@@ -381,8 +382,11 @@ class TimesheetListCommand extends Command
 
         // Aggregate duration from all matching frames
         $totalSeconds = 0;
+        $zurichDate = $timesheet->date->copy()->setTimezone('Europe/Zurich');
+        $dayStart = $zurichDate->copy()->startOfDay();
+        $dayEnd = $zurichDate->copy()->endOfDay();
         foreach ($matchingFrames as $frame) {
-            $duration = $frame->getDuration();
+            $duration = FrameDuration::within($frame, $dayStart, $dayEnd);
             if ($duration !== null) {
                 $totalSeconds += $duration;
             }

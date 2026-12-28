@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tcrawf\Zebra\Report;
 
 use Carbon\CarbonInterface;
+use Tcrawf\Zebra\Frame\FrameDuration;
 use Tcrawf\Zebra\Frame\FrameInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
@@ -31,9 +32,9 @@ class ReportService implements ReportServiceInterface
         $totalTime = 0;
 
         foreach ($frames as $frame) {
-            $duration = $frame->getDuration();
+            $duration = FrameDuration::within($frame, $from, $to);
             if ($duration === null) {
-                continue; // Skip active frames
+                continue; // Skip active frames and frames outside of the period
             }
 
             $projectEntityKey = $frame->activity->projectEntityKey;
@@ -313,9 +314,9 @@ class ReportService implements ReportServiceInterface
         $totalTime = 0;
 
         foreach ($frames as $frame) {
-            $duration = $frame->getDuration();
+            $duration = FrameDuration::within($frame, $from, $to);
             if ($duration === null) {
-                continue; // Skip active frames
+                continue; // Skip active frames and frames outside of the period
             }
 
             $activityEntityKey = $frame->activityKey;
