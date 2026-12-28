@@ -256,7 +256,7 @@ class TimesheetPullCommand extends Command
         } else {
             $io->info('No timesheets were pulled (all are already up to date)');
         }
-        if ($warningsShown && !$force) {
+        if ($warningsShown) {
             $io->note('Some local timesheets were overwritten. Review the warnings above.');
         }
 

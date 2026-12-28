@@ -107,7 +107,7 @@ class TimesheetDeleteCommand extends Command
 
         // Delete from Zebra first (if requested)
         $zebraDeleteSuccess = false;
-        if ($deleteRemote && $timesheet->zebraId !== null) {
+        if ($deleteRemote) {
             try {
                 $deleted = $this->zebraRepository->delete(
                     $timesheet->zebraId,
@@ -147,7 +147,7 @@ class TimesheetDeleteCommand extends Command
 
             if ($timesheet->zebraId !== null && !$deleteRemote) {
                 $io->note('Timesheet was not deleted from Zebra. It will be re-synced on next pull.');
-            } elseif ($timesheet->zebraId !== null && $deleteRemote && !$zebraDeleteSuccess) {
+            } elseif ($timesheet->zebraId !== null && !$zebraDeleteSuccess) {
                 $io->note('Local timesheet deleted, but Zebra deletion failed or was skipped.');
             }
 

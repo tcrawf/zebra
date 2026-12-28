@@ -57,7 +57,7 @@ abstract class AbstractFileStorage implements FileStorageInterface
     /**
      * Write data to the file.
      *
-     * @param array<string, mixed> $data
+     * @param array<array-key, mixed> $data
      * @return void
      */
     public function write(array $data): void
