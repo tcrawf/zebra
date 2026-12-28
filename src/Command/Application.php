@@ -105,8 +105,6 @@ class Application extends SymfonyApplication
         $this->projectRepository = new ProjectRepository($localProjectRepository, $this->zebraProjectRepository);
 
         // Initialize activity repositories
-        // Note: LocalActivityRepository is created with null FrameRepository to avoid circular dependency
-        // LocalActivityRepository.getFrames() will return empty array if FrameRepository is null (handled gracefully)
         $zebraActivityRepository = new ZebraActivityRepository($this->zebraProjectRepository);
         $localActivityRepository = new LocalActivityRepository($localProjectRepository, null);
         $this->activityRepository = new ActivityRepository($localActivityRepository, $zebraActivityRepository);
@@ -385,9 +383,23 @@ class Application extends SymfonyApplication
         // Check for frame migration if needed
         // Always check if migration is needed, regardless of flag (in case data was restored or flag is incorrect)
         // Skip migration check for commands that don't need it or are called programmatically
-        $skipMigrationCheck = in_array(
+        // Commands that repair damaged data must work even if the data cannot be read
+        $skipMigrationCheck = $commandName === null || in_array(
             $commandName,
-            ['migrate-frames', 'migrate-timesheets', 'list', 'help', 'install', 'self-update', 'completion'],
+            [
+                'migrate-frames',
+                'migrate-timesheets',
+                'backup',
+                'restore',
+                'delete-backup',
+                'config',
+                'list',
+                'help',
+                'install',
+                'self-update',
+                'completion',
+                '_complete',
+            ],
             true
         );
         if (!$skipMigrationCheck) {
@@ -417,7 +429,6 @@ class Application extends SymfonyApplication
                     $io->info('Migrating frames...');
                     try {
                         $migratedCount = $migrationService->migrateFrames();
-                        $this->configStorage->set('frames.migrated', true);
                         $io->success(sprintf('Successfully migrated %d frame(s).', $migratedCount));
                     } catch (\Exception $e) {
                         $io->error(sprintf('Migration failed: %s', $e->getMessage()));
@@ -427,9 +438,6 @@ class Application extends SymfonyApplication
                     $io->error('Migration required. Run "zebra migrate-frames" to migrate.');
                     return Command::FAILURE;
                 }
-            } else {
-                // No migration needed, set flag to true
-                $this->configStorage->set('frames.migrated', true);
             }
 
             // Check for timesheet migration if needed
@@ -462,7 +470,6 @@ class Application extends SymfonyApplication
                     $io->info('Migrating timesheets...');
                     try {
                         $migratedCount = $timesheetMigrationService->migrateTimesheets();
-                        $this->configStorage->set('timesheets.migrated', true);
                         $io->success(sprintf('Successfully migrated %d timesheet(s).', $migratedCount));
                     } catch (\Exception $e) {
                         $io->error(sprintf('Migration failed: %s', $e->getMessage()));
@@ -472,17 +479,13 @@ class Application extends SymfonyApplication
                     $io->error('Migration required. Run "zebra migrate-timesheets" to migrate.');
                     return Command::FAILURE;
                 }
-            } else {
-                // No migration needed, set flag to true
-                $this->configStorage->set('timesheets.migrated', true);
             }
         }
 
-        // Skip auto-backup if:
-        // 1. No command specified (showing help/list)
-        // 2. The backup command itself is being executed
-        // 3. The command is 'list' or 'help' (to avoid backup on every help request)
-        if ($commandName !== null && $commandName !== 'backup' && $commandName !== 'list' && $commandName !== 'help') {
+        // Skip the daily backup if no command is specified, for help and completion requests, and for the
+        // commands that manage backups themselves
+        $commandsWithoutBackup = ['backup', 'restore', 'list', 'help', '_complete'];
+        if ($commandName !== null && !in_array($commandName, $commandsWithoutBackup, true)) {
             // Check if backup exists for today
             if (!$this->backupCommand->hasBackupForToday()) {
                 // Silently create backup for today

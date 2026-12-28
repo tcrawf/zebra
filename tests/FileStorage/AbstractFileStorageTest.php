@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tcrawf\Zebra\Tests\FileStorage;
 
 use Tcrawf\Zebra\FileStorage\AbstractFileStorage;
+use Tcrawf\Zebra\FileStorage\StorageException;
 use Tcrawf\Zebra\Tests\Helper\FileStorageTestCase;
 
 class AbstractFileStorageTest extends FileStorageTestCase
@@ -16,7 +17,7 @@ class AbstractFileStorageTest extends FileStorageTestCase
         $this->assertEquals([], $result);
     }
 
-    public function testReadReturnsEmptyArrayWhenFileIsEmpty(): void
+    public function testReadThrowsWhenFileIsEmpty(): void
     {
         $filename = 'test.json';
         $filePath = $this->getTestHomeDir() . DIRECTORY_SEPARATOR . '.zebra' . DIRECTORY_SEPARATOR . $filename;
@@ -27,8 +28,9 @@ class AbstractFileStorageTest extends FileStorageTestCase
         file_put_contents($filePath, '');
 
         $storage = $this->createConcreteStorage($filename);
-        $result = $storage->read();
-        $this->assertEquals([], $result);
+        $this->expectException(StorageException::class);
+        $this->expectExceptionMessage('it is empty');
+        $storage->read();
     }
 
     public function testReadReturnsDecodedJsonData(): void
@@ -47,7 +49,7 @@ class AbstractFileStorageTest extends FileStorageTestCase
         $this->assertEquals($data, $result);
     }
 
-    public function testReadReturnsEmptyArrayWhenJsonIsInvalid(): void
+    public function testReadThrowsWhenJsonIsInvalid(): void
     {
         $filename = 'test.json';
         $filePath = $this->getTestHomeDir() . DIRECTORY_SEPARATOR . '.zebra' . DIRECTORY_SEPARATOR . $filename;
@@ -58,11 +60,12 @@ class AbstractFileStorageTest extends FileStorageTestCase
         file_put_contents($filePath, '{invalid json}');
 
         $storage = $this->createConcreteStorage($filename);
-        $result = $storage->read();
-        $this->assertEquals([], $result);
+        $this->expectException(StorageException::class);
+        $this->expectExceptionMessage('is damaged');
+        $storage->read();
     }
 
-    public function testReadReturnsEmptyArrayWhenJsonIsNotArray(): void
+    public function testReadThrowsWhenJsonIsNotArray(): void
     {
         $filename = 'test.json';
         $filePath = $this->getTestHomeDir() . DIRECTORY_SEPARATOR . '.zebra' . DIRECTORY_SEPARATOR . $filename;
@@ -73,8 +76,9 @@ class AbstractFileStorageTest extends FileStorageTestCase
         file_put_contents($filePath, '"string"');
 
         $storage = $this->createConcreteStorage($filename);
-        $result = $storage->read();
-        $this->assertEquals([], $result);
+        $this->expectException(StorageException::class);
+        $this->expectExceptionMessage('does not contain a list');
+        $storage->read();
     }
 
     public function testWriteCreatesDirectoryIfNotExists(): void
@@ -177,5 +181,44 @@ class AbstractFileStorageTest extends FileStorageTestCase
                 return $homeDir . DIRECTORY_SEPARATOR . '.zebra';
             }
         };
+    }
+
+    public function testModifyDoesNotTouchDamagedFile(): void
+    {
+        $directory = $this->getTestHomeDir() . '/.zebra';
+        mkdir($directory, 0755, true);
+        file_put_contents($directory . '/test.json', '{"frame": 1');
+
+        try {
+            $this->createConcreteStorage('test.json')->modify(static fn(array $data): array => ['new' => 1]);
+            $this->fail('A damaged file must stop the change');
+        } catch (StorageException) {
+            $this->assertSame('{"frame": 1', file_get_contents($directory . '/test.json'));
+        }
+    }
+
+    public function testWriteKeepsFileWhenDataCannotBeEncoded(): void
+    {
+        $storage = $this->createConcreteStorage('test.json');
+        $storage->write(['key' => 'value']);
+
+        try {
+            $storage->write(['key' => "Z\xfcrich"]);
+            $this->fail('Invalid UTF-8 must not be written');
+        } catch (StorageException) {
+            $this->assertSame(['key' => 'value'], $storage->read());
+        }
+    }
+
+    public function testModifyChangesDataAndLeavesNoTemporaryFile(): void
+    {
+        $storage = $this->createConcreteStorage('test.json');
+        $storage->write(['a' => 1]);
+        $storage->modify(static fn(array $data): array => $data + ['b' => 2]);
+
+        $this->assertSame(['a' => 1, 'b' => 2], $storage->read());
+        $files = array_values(array_diff(scandir($this->getTestHomeDir() . '/.zebra'), ['.', '..']));
+        sort($files);
+        $this->assertSame(['.test.json.lock', 'test.json'], $files);
     }
 }

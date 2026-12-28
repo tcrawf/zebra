@@ -36,6 +36,15 @@ class InMemoryFileStorage implements FileStorageInterface
         $this->writes++;
     }
 
+    public function modify(callable $change): void
+    {
+        $data = $this->read();
+        $newData = $change($data);
+        if ($newData !== $data) {
+            $this->write($newData);
+        }
+    }
+
     public function exists(): bool
     {
         return $this->json !== null;

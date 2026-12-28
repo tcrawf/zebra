@@ -6,6 +6,7 @@ namespace Tcrawf\Zebra\Tests\Config;
 
 use PHPUnit\Framework\TestCase;
 use Tcrawf\Zebra\Config\ConfigFileStorage;
+use Tcrawf\Zebra\FileStorage\StorageException;
 use org\bovigo\vfs\vfsStream;
 use org\bovigo\vfs\vfsStreamDirectory;
 
@@ -164,9 +165,8 @@ class ConfigFileStorageTest extends TestCase
         file_put_contents($configDir . DIRECTORY_SEPARATOR . 'config.json', 'invalid json{');
 
         $storage = new ConfigFileStorage();
-        $result = $storage->read();
 
-        $this->assertIsArray($result);
-        $this->assertEmpty($result);
+        $this->expectException(StorageException::class);
+        $storage->read();
     }
 }

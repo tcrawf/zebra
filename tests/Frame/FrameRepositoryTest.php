@@ -17,12 +17,15 @@ use Tcrawf\Zebra\Frame\FrameFileStorageFactoryInterface;
 use Tcrawf\Zebra\Frame\FrameRepository;
 use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Tests\Helper\RepositoryTestCase;
+use Tcrawf\Zebra\Tests\Helper\StorageMockTrait;
 use Tcrawf\Zebra\Tests\Helper\TestEntityFactory;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 use Tcrawf\Zebra\Uuid\Uuid;
 
 class FrameRepositoryTest extends RepositoryTestCase
 {
+    use StorageMockTrait;
+
     private FrameFileStorageFactoryInterface&MockObject $storageFactory;
     private FileStorageInterface&MockObject $storage;
     private ActivityRepositoryInterface&MockObject $activityRepository;
@@ -35,7 +38,7 @@ class FrameRepositoryTest extends RepositoryTestCase
     {
         parent::setUp();
 
-        $this->storage = $this->createMock(FileStorageInterface::class);
+        $this->storage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         // Default: return storage for test_frames.json, individual tests can override
         $this->storageFactory
@@ -549,7 +552,7 @@ class FrameRepositoryTest extends RepositoryTestCase
             $this->role
         );
 
-        $currentStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->expects($this->exactly(2))
@@ -609,7 +612,7 @@ class FrameRepositoryTest extends RepositoryTestCase
             $this->role
         );
 
-        $currentStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->expects($this->once())
@@ -641,7 +644,7 @@ class FrameRepositoryTest extends RepositoryTestCase
 
     public function testGetCurrentNotFound(): void
     {
-        $currentStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->expects($this->once())
@@ -671,8 +674,8 @@ class FrameRepositoryTest extends RepositoryTestCase
         $startTime = Carbon::now()->subHour();
         $currentFrame = TestEntityFactory::createActiveFrame($uuid, $startTime, $this->activity, false, $this->role);
 
-        $currentStorage = $this->createMock(FileStorageInterface::class);
-        $frameStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
+        $frameStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->method('create')
@@ -724,7 +727,7 @@ class FrameRepositoryTest extends RepositoryTestCase
 
     public function testCompleteCurrentThrowsExceptionWhenNoCurrentFrame(): void
     {
-        $currentStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->expects($this->once())
@@ -752,7 +755,7 @@ class FrameRepositoryTest extends RepositoryTestCase
 
     public function testClearCurrent(): void
     {
-        $currentStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->expects($this->once())
@@ -1410,7 +1413,7 @@ class FrameRepositoryTest extends RepositoryTestCase
             $this->role
         );
 
-        $storage = $this->createMock(FileStorageInterface::class);
+        $storage = $this->createStorageMock();
         $storage
             ->expects($this->once())
             ->method('read')
@@ -1545,70 +1548,21 @@ class FrameRepositoryTest extends RepositoryTestCase
         $this->assertCount(1, $frames);
     }
 
-    public function testUpdateCurrentFrameWhenStillActive(): void
+    public function testUpdateRejectsFrameWithoutStopTime(): void
     {
-        $uuid = Uuid::random();
-        $currentFrame = TestEntityFactory::createActiveFrame(
-            $uuid,
+        $frame = TestEntityFactory::createActiveFrame(
+            Uuid::random(),
             Carbon::now()->subHour(),
             $this->activity,
             false,
             $this->role
         );
-        $updatedFrame = TestEntityFactory::createActiveFrame(
-            $uuid,
-            Carbon::now()->subHour(),
-            $this->activity,
-            false,
-            $this->role,
-            'Updated description'
-        );
 
-        $currentStorage = $this->createMock(FileStorageInterface::class);
-        $frameStorage = $this->createMock(FileStorageInterface::class);
-        $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
-        $this->storageFactory
-            ->method('create')
-            ->willReturnCallback(function ($filename) use ($currentStorage, $frameStorage) {
-                if ($filename === 'current_frame.json') {
-                    return $currentStorage;
-                }
-                return $frameStorage;
-            });
+        $this->storage->expects($this->never())->method('write');
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('needs a stop datetime');
 
-        $frameStorage
-            ->expects($this->once())
-            ->method('read')
-            ->willReturn([$uuid->getHex() => $currentFrame->toArray()]);
-
-        $frameStorage
-            ->expects($this->once())
-            ->method('write');
-
-        $currentStorage
-            ->expects($this->exactly(2))
-            ->method('exists')
-            ->willReturn(true);
-
-        $currentStorage
-            ->expects($this->exactly(2))
-            ->method('read')
-            ->willReturn($currentFrame->toArray());
-
-        $currentStorage
-            ->expects($this->once())
-            ->method('write')
-            ->with($this->callback(function ($data) use ($uuid) {
-                return isset($data['uuid']) && $data['uuid'] === $uuid->getHex();
-            }));
-
-        $this->repository = new FrameRepository(
-            $this->storageFactory,
-            $this->activityRepository,
-            $this->userRepository,
-            'test_frames.json'
-        );
-        $this->repository->update($updatedFrame);
+        $this->repository->update($frame);
     }
 
     public function testUpdateCurrentFrameWhenNoLongerActive(): void
@@ -1631,8 +1585,8 @@ class FrameRepositoryTest extends RepositoryTestCase
             'Updated description'
         );
 
-        $currentStorage = $this->createMock(FileStorageInterface::class);
-        $frameStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
+        $frameStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->method('create')
@@ -1687,8 +1641,8 @@ class FrameRepositoryTest extends RepositoryTestCase
             $this->role
         );
 
-        $currentStorage = $this->createMock(FileStorageInterface::class);
-        $frameStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
+        $frameStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->method('create')
@@ -1700,7 +1654,7 @@ class FrameRepositoryTest extends RepositoryTestCase
             });
 
         $frameStorage
-            ->expects($this->once())
+            ->expects($this->atLeastOnce())
             ->method('read')
             ->willReturn([$uuid->getHex() => $currentFrame->toArray()]);
 
@@ -1771,7 +1725,7 @@ class FrameRepositoryTest extends RepositoryTestCase
             $this->role
         );
 
-        $currentStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->expects($this->once())
@@ -1812,7 +1766,7 @@ class FrameRepositoryTest extends RepositoryTestCase
             $this->role
         );
 
-        $currentStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->expects($this->once())
@@ -1889,7 +1843,7 @@ class FrameRepositoryTest extends RepositoryTestCase
 
     public function testGetCurrentReturnsNullForInvalidFrame(): void
     {
-        $currentStorage = $this->createMock(FileStorageInterface::class);
+        $currentStorage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(FrameFileStorageFactoryInterface::class);
         $this->storageFactory
             ->expects($this->once())

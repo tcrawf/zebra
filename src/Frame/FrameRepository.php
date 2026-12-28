@@ -62,22 +62,22 @@ class FrameRepository implements FrameRepositoryInterface
             );
         }
 
-        $frames = $this->loadFromStorage();
         $payload = $frame->toArray();
 
-        if (isset($frames[$frame->uuid])) {
-            if (!$this->framePayloadsAreEquivalent($frames[$frame->uuid], $payload)) {
+        $this->modifyStorage(function (array $frames) use ($frame, $payload): array {
+            if (
+                isset($frames[$frame->uuid])
+                && !$this->framePayloadsAreEquivalent($frames[$frame->uuid], $payload)
+            ) {
                 throw new FrameUuidCollisionException(
                     "Cannot save frame: UUID {$frame->uuid} already exists with different data."
                 );
             }
 
-            return;
-        }
+            $frames[$frame->uuid] ??= $payload;
 
-        $frames[$frame->uuid] = $payload;
-
-        $this->saveToStorage($frames);
+            return $frames;
+        });
     }
 
     /**
@@ -487,15 +487,14 @@ class FrameRepository implements FrameRepositoryInterface
     }
 
     /**
-     * Save frames to storage file.
+     * Change the frames in the storage file while no other process can change them.
      *
-     * @param array<string, array<string, mixed>> $frames
+     * @param callable(array<string, array<string, mixed>>): array<string, array<string, mixed>> $change
      * @return void
      */
-    private function saveToStorage(array $frames): void
+    private function modifyStorage(callable $change): void
     {
-        $storage = $this->storageFactory->create($this->storageFilename);
-        $storage->write($frames);
+        $this->storageFactory->create($this->storageFilename)->modify($change);
     }
 
     /**
@@ -642,61 +641,63 @@ class FrameRepository implements FrameRepositoryInterface
      *
      * @param FrameInterface $frame
      * @return void
+     * @throws InvalidArgumentException If the frame does not exist or has no stop datetime
      */
     public function update(FrameInterface $frame): void
     {
-        $frames = $this->loadFromStorage();
-
-        // Check if frame exists
-        if (!isset($frames[$frame->uuid])) {
+        // Stored frames are completed: without a stop datetime the frame could neither be stopped nor billed
+        if ($frame->isActive()) {
             throw new InvalidArgumentException(
-                "Cannot update frame: frame with UUID '{$frame->uuid}' does not exist."
+                "Cannot update frame: a completed frame needs a stop datetime. Frame UUID: {$frame->uuid}"
             );
         }
 
-        // Update the frame
-        $frames[$frame->uuid] = $frame->toArray();
+        $payload = $frame->toArray();
 
-        $this->saveToStorage($frames);
+        $this->modifyStorage(static function (array $frames) use ($frame, $payload): array {
+            if (!isset($frames[$frame->uuid])) {
+                throw new InvalidArgumentException(
+                    "Cannot update frame: frame with UUID '{$frame->uuid}' does not exist."
+                );
+            }
 
-        // If this is the current frame, update it as well
+            $frames[$frame->uuid] = $payload;
+
+            return $frames;
+        });
+
+        // The frame is completed, so it can no longer be the current one
         $currentFrame = $this->getCurrent();
         if ($currentFrame !== null && $currentFrame->uuid === $frame->uuid) {
-            // If the updated frame is still active, update current frame
-            if ($frame->isActive()) {
-                $this->saveCurrent($frame);
-            } else {
-                // If frame is no longer active, clear current frame
-                $this->clearCurrent();
-            }
+            $this->clearCurrent();
         }
     }
 
     /**
-     * Remove a frame by UUID.
+     * Remove a frame by UUID. The frame can be a completed one or the current one.
      *
      * @param string $uuid
      * @return void
      */
     public function remove(string $uuid): void
     {
-        $frames = $this->loadFromStorage();
+        $isCurrent = $this->getCurrent()?->uuid === $uuid;
 
-        // Check if frame exists
-        if (!isset($frames[$uuid])) {
-            throw new InvalidArgumentException(
-                "Cannot remove frame: frame with UUID '{$uuid}' does not exist."
-            );
+        if (!$isCurrent || isset($this->loadFromStorage()[$uuid])) {
+            $this->modifyStorage(static function (array $frames) use ($uuid): array {
+                if (!isset($frames[$uuid])) {
+                    throw new InvalidArgumentException(
+                        "Cannot remove frame: frame with UUID '{$uuid}' does not exist."
+                    );
+                }
+
+                unset($frames[$uuid]);
+
+                return $frames;
+            });
         }
 
-        // Remove the frame
-        unset($frames[$uuid]);
-
-        $this->saveToStorage($frames);
-
-        // If this is the current frame, clear it
-        $currentFrame = $this->getCurrent();
-        if ($currentFrame !== null && $currentFrame->uuid === $uuid) {
+        if ($isCurrent) {
             $this->clearCurrent();
         }
     }

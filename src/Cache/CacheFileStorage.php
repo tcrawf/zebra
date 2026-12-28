@@ -23,4 +23,12 @@ final class CacheFileStorage extends AbstractFileStorage
         $homeDir = $this->getHomeDirectory();
         return $homeDir . DIRECTORY_SEPARATOR . '.cache' . DIRECTORY_SEPARATOR . 'zebra';
     }
+
+    /**
+     * A damaged cache can simply be fetched again.
+     */
+    protected function handleUnreadableFile(string $reason): array
+    {
+        return [];
+    }
 }

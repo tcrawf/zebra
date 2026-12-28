@@ -44,15 +44,17 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
      */
     public function save(TimesheetInterface $timesheet): void
     {
-        $timesheets = $this->loadFromStorage();
+        $payload = $timesheet->toArray();
 
-        // Check for duplicate zebraId (if timesheet has one)
-        $this->validateZebraIdUniqueness($timesheet, $timesheets);
+        $this->modifyStorage(function (array $timesheets) use ($timesheet, $payload): array {
+            // Check for duplicate zebraId (if timesheet has one)
+            $this->validateZebraIdUniqueness($timesheet, $timesheets);
 
-        // Store timesheet by UUID (will overwrite if UUID already exists)
-        $timesheets[$timesheet->uuid] = $timesheet->toArray();
+            // Store timesheet by UUID (will overwrite if UUID already exists)
+            $timesheets[$timesheet->uuid] = $payload;
 
-        $this->saveToStorage($timesheets);
+            return $timesheets;
+        });
     }
 
     /**
@@ -241,22 +243,22 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
      */
     public function update(TimesheetInterface $timesheet): void
     {
-        $timesheets = $this->loadFromStorage();
+        $payload = $timesheet->toArray();
 
-        // Check if timesheet exists
-        if (!isset($timesheets[$timesheet->uuid])) {
-            throw new InvalidArgumentException(
-                "Cannot update timesheet: timesheet with UUID '{$timesheet->uuid}' does not exist."
-            );
-        }
+        $this->modifyStorage(function (array $timesheets) use ($timesheet, $payload): array {
+            if (!isset($timesheets[$timesheet->uuid])) {
+                throw new InvalidArgumentException(
+                    "Cannot update timesheet: timesheet with UUID '{$timesheet->uuid}' does not exist."
+                );
+            }
 
-        // Check for duplicate zebraId (if timesheet has one)
-        $this->validateZebraIdUniqueness($timesheet, $timesheets);
+            // Check for duplicate zebraId (if timesheet has one)
+            $this->validateZebraIdUniqueness($timesheet, $timesheets);
 
-        // Update the timesheet
-        $timesheets[$timesheet->uuid] = $timesheet->toArray();
+            $timesheets[$timesheet->uuid] = $payload;
 
-        $this->saveToStorage($timesheets);
+            return $timesheets;
+        });
     }
 
     /**
@@ -267,19 +269,17 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
      */
     public function remove(string $uuid): void
     {
-        $timesheets = $this->loadFromStorage();
+        $this->modifyStorage(static function (array $timesheets) use ($uuid): array {
+            if (!isset($timesheets[$uuid])) {
+                throw new InvalidArgumentException(
+                    "Cannot remove timesheet: timesheet with UUID '{$uuid}' does not exist."
+                );
+            }
 
-        // Check if timesheet exists
-        if (!isset($timesheets[$uuid])) {
-            throw new InvalidArgumentException(
-                "Cannot remove timesheet: timesheet with UUID '{$uuid}' does not exist."
-            );
-        }
+            unset($timesheets[$uuid]);
 
-        // Remove the timesheet
-        unset($timesheets[$uuid]);
-
-        $this->saveToStorage($timesheets);
+            return $timesheets;
+        });
     }
 
     /**
@@ -406,15 +406,14 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
     }
 
     /**
-     * Save timesheets to storage file.
+     * Change the timesheets in the storage file while no other process can change them.
      *
-     * @param array<string, array<string, mixed>> $timesheets
+     * @param callable(array<string, array<string, mixed>>): array<string, array<string, mixed>> $change
      * @return void
      */
-    private function saveToStorage(array $timesheets): void
+    private function modifyStorage(callable $change): void
     {
-        $storage = $this->storageFactory->create($this->storageFilename);
-        $storage->write($timesheets);
+        $this->storageFactory->create($this->storageFilename)->modify($change);
     }
 
     /**

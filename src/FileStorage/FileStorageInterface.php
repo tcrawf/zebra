@@ -26,6 +26,14 @@ interface FileStorageInterface
     public function write(array $data): void;
 
     /**
+     * Read, change and write the data while no other zebra process can change it.
+     *
+     * @param callable(array<string, mixed>): array<array-key, mixed> $change Receives the data and returns the new data
+     * @return void
+     */
+    public function modify(callable $change): void;
+
+    /**
      * Check if the file exists.
      *
      * @return bool
