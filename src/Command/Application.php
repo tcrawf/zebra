@@ -54,6 +54,7 @@ use Tcrawf\Zebra\Command\Task\ListCommand as TaskListCommand;
 use Tcrawf\Zebra\Task\TaskFileStorageFactory;
 use Tcrawf\Zebra\Task\TaskRepository;
 use Tcrawf\Zebra\Task\TaskRepositoryInterface;
+use Tcrawf\Zebra\Update\SelfUpdater;
 use Tcrawf\Zebra\User\UserApiService;
 use Tcrawf\Zebra\User\UserApiServiceInterface;
 use Tcrawf\Zebra\User\UserRepository;
@@ -261,6 +262,7 @@ class Application extends SymfonyApplication
             )
         );
         $this->addCommand(new InstallCommand());
+        $this->addCommand(new SelfUpdateCommand(new SelfUpdater()));
         $this->addCommand(new UserCommand($this->userRepository, $this->configStorage));
         $this->addCommand(new RolesCommand($this->userRepository));
         $this->addCommand($this->backupCommand);
@@ -385,7 +387,7 @@ class Application extends SymfonyApplication
         // Skip migration check for commands that don't need it or are called programmatically
         $skipMigrationCheck = in_array(
             $commandName,
-            ['migrate-frames', 'migrate-timesheets', 'list', 'help', 'install', 'completion'],
+            ['migrate-frames', 'migrate-timesheets', 'list', 'help', 'install', 'self-update', 'completion'],
             true
         );
         if (!$skipMigrationCheck) {

@@ -55,6 +55,11 @@ class ApplicationTest extends TestCase
         $this->assertTrue($this->application->has('status'));
     }
 
+    public function testApplicationHasSelfUpdateCommand(): void
+    {
+        $this->assertTrue($this->application->has('self-update'));
+    }
+
     public function testApplicationHasReportCommand(): void
     {
         $this->assertTrue($this->application->has('report'));
