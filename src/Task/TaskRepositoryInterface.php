@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tcrawf\Zebra\Task;
 
 use Carbon\CarbonInterface;
+use Tcrawf\Zebra\Uuid\UuidInterface;
 
 /**
  * Interface for task repository.
@@ -19,6 +20,14 @@ interface TaskRepositoryInterface
      * @return void
      */
     public function save(TaskInterface $task): void;
+
+    /**
+     * Get an ID for a new task that no stored task uses.
+     * Saving under an ID that exists already would overwrite the stored task.
+     *
+     * @return UuidInterface
+     */
+    public function allocateUnusedUuid(): UuidInterface;
 
     /**
      * Get all tasks from storage.

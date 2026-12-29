@@ -7,11 +7,14 @@ namespace Tcrawf\Zebra\Tests\Config;
 use PHPUnit\Framework\TestCase;
 use Tcrawf\Zebra\Config\ConfigFileStorage;
 use Tcrawf\Zebra\FileStorage\StorageException;
+use Tcrawf\Zebra\Tests\Helper\HomeEnvironmentTrait;
 use org\bovigo\vfs\vfsStream;
 use org\bovigo\vfs\vfsStreamDirectory;
 
 class ConfigFileStorageTest extends TestCase
 {
+    use HomeEnvironmentTrait;
+
     private vfsStreamDirectory $root;
     private string $testHomeDir;
 
@@ -21,13 +24,13 @@ class ConfigFileStorageTest extends TestCase
         $this->testHomeDir = $this->root->url();
 
         // Set HOME environment variable for the test
-        putenv('HOME=' . $this->testHomeDir);
+        $this->setupHomeEnvironment($this->testHomeDir);
     }
 
     protected function tearDown(): void
     {
         // Clean up environment variable
-        putenv('HOME');
+        $this->restoreHomeEnvironment();
     }
 
     public function testReadNonExistentFile(): void

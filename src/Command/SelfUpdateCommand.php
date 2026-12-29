@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tcrawf\Zebra\Command;
 
 use Symfony\Component\Console\Command\Command;
-use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -49,18 +48,19 @@ class SelfUpdateCommand extends Command
 
         try {
             $release = $this->selfUpdater->getLatestRelease();
+            $version = PlainText::format($release->version);
 
             if (!$release->isNewerThan($currentVersion)) {
                 $output->writeln(sprintf(
                     '<info>zebra %s is up to date</info> (latest release: %s).',
                     $currentVersion,
-                    $release->version
+                    $version
                 ));
                 return Command::SUCCESS;
             }
 
-            $output->writeln(sprintf('zebra %s is available, you have %s.', $release->version, $currentVersion));
-            $output->writeln($release->url);
+            $output->writeln(sprintf('zebra %s is available, you have %s.', $version, $currentVersion));
+            $output->writeln(PlainText::format($release->url));
 
             if ($checkOnly) {
                 $output->writeln('Run <info>zebra self-update</info> to install it.');
@@ -70,12 +70,12 @@ class SelfUpdateCommand extends Command
             $output->writeln('Downloading...');
             $this->selfUpdater->update($release, $this->pharPath);
         } catch (\RuntimeException $e) {
-            $output->writeln('<error>Update failed.</error> ' . OutputFormatter::escape($e->getMessage()));
+            $output->writeln('<error>Update failed.</error> ' . PlainText::format($e->getMessage()));
             return Command::FAILURE;
         }
 
         // The running PHAR has been replaced: use only classes that are already loaded from here on
-        $output->writeln(sprintf('<info>Updated zebra to %s.</info>', $release->version));
+        $output->writeln(sprintf('<info>Updated zebra to %s.</info>', $version));
 
         return Command::SUCCESS;
     }

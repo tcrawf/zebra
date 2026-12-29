@@ -129,7 +129,8 @@ class CreateCommand extends Command
                 $activity,
                 $issueTags,
                 $status,
-                '' // completionNote
+                '', // completionNote
+                $this->taskRepository->allocateUnusedUuid()
             );
 
             $this->taskRepository->save($task);

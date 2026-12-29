@@ -208,7 +208,10 @@ class LocalActivityRepository implements LocalActivityRepositoryInterface
             throw new InvalidArgumentException('Project not found');
         }
 
-        $activityUuid = Uuid::random();
+        $activityUuid = Uuid::unused(array_map(
+            static fn(ActivityInterface $activity): string => $activity->entityKey->toString(),
+            $this->all(false)
+        ));
         $activityEntityKey = EntityKey::local($activityUuid);
 
         $newActivity = new Activity(

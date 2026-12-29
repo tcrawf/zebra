@@ -92,12 +92,13 @@ abstract class AbstractFileStorage implements FileStorageInterface
             basename($targetPath),
             bin2hex(random_bytes(6))
         );
+        // Descriptions can be confidential, so nobody but the owner gets access
         $permissions = $exists ? fileperms($targetPath) : false;
 
         try {
             if (
                 @file_put_contents($temporaryPath, $json) !== strlen($json)
-                || !@chmod($temporaryPath, $permissions === false ? 0600 : $permissions & 0777)
+                || !@chmod($temporaryPath, $permissions === false ? 0600 : $permissions & 0700)
                 || !@rename($temporaryPath, $targetPath)
             ) {
                 throw new StorageException(sprintf('Nothing was saved, could not write %s', $targetPath));
@@ -119,6 +120,43 @@ abstract class AbstractFileStorage implements FileStorageInterface
      */
     public function modify(callable $change): void
     {
+        $this->withLock(function () use ($change): void {
+            $data = $this->read();
+            $newData = $change($data);
+            if ($newData !== $data) {
+                $this->write($newData);
+            }
+        });
+    }
+
+    /**
+     * Replace the data while no other zebra process can change it. Unlike modify(), this also works if the
+     * existing file is damaged.
+     *
+     * @param callable(array<string, mixed>|null): array<array-key, mixed> $replace Receives the current data, or null
+     *                                                                             if the file is damaged
+     * @return void
+     * @throws StorageException If the data cannot be written
+     */
+    public function replace(callable $replace): void
+    {
+        $this->withLock(function () use ($replace): void {
+            try {
+                $current = $this->read();
+            } catch (StorageException) {
+                $current = null;
+            }
+            $this->write($replace($current));
+        });
+    }
+
+    public function getPath(): string
+    {
+        return $this->filePath;
+    }
+
+    private function withLock(callable $action): void
+    {
         $this->createDirectory();
 
         // The data file is replaced on every write, so the lock needs a file of its own
@@ -127,13 +165,10 @@ abstract class AbstractFileStorage implements FileStorageInterface
         if ($lock === false || !flock($lock, LOCK_EX)) {
             throw new StorageException(sprintf('Nothing was saved, could not lock %s', $this->filePath));
         }
+        @chmod($lockPath, 0600);
 
         try {
-            $data = $this->read();
-            $newData = $change($data);
-            if ($newData !== $data) {
-                $this->write($newData);
-            }
+            $action();
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
@@ -149,8 +184,8 @@ abstract class AbstractFileStorage implements FileStorageInterface
     protected function handleUnreadableFile(string $reason): array
     {
         throw new StorageException(sprintf(
-            '%s is damaged (%s). It was left unchanged. Repair it by hand, or restore frames and timesheets ' .
-            'from a backup with "zebra restore".',
+            '%s is damaged (%s). It was left unchanged. Repair it by hand, or restore it from a ' .
+            'backup with "zebra restore".',
             $this->filePath,
             $reason
         ));

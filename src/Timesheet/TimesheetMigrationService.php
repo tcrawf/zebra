@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Timesheet;
 
+use Tcrawf\Zebra\Backup\BackupStorage;
+use Tcrawf\Zebra\Backup\BackupType;
+
 /**
  * Service for migrating timesheets from old format (denormalized activity data)
  * to new format (normalized activity key only).
@@ -17,10 +20,12 @@ class TimesheetMigrationService
     /**
      * @param TimesheetFileStorageFactoryInterface $storageFactory
      * @param string $storageFilename The storage filename (defaults to 'timesheets.json')
+     * @param BackupStorage $backups
      */
     public function __construct(
         private readonly TimesheetFileStorageFactoryInterface $storageFactory,
-        string $storageFilename = self::DEFAULT_STORAGE_FILENAME
+        string $storageFilename = self::DEFAULT_STORAGE_FILENAME,
+        private readonly BackupStorage $backups = new BackupStorage()
     ) {
         $this->storageFilename = $storageFilename;
     }
@@ -46,7 +51,7 @@ class TimesheetMigrationService
 
     /**
      * Migrate all timesheets from old format to new format.
-     * Rewrites storage file with normalized format.
+     * Makes a backup first, then rewrites storage file with normalized format.
      *
      * @return int Number of timesheets migrated
      */
@@ -65,6 +70,9 @@ class TimesheetMigrationService
                 $migratedTimesheets[$uuid] = $timesheetData;
             }
         }
+
+        // The old format holds data that the new one does not, so keep a copy. Without one, nothing is changed.
+        $this->backups->create(BackupType::Timesheets, allowDamaged: true);
 
         // Save migrated timesheets back to storage
         $this->saveTimesheetsToStorage($migratedTimesheets);
@@ -109,15 +117,11 @@ class TimesheetMigrationService
 
         // Normalize role: convert from old format (role object) to new format (roleId)
         if (isset($migratedTimesheet['role'])) {
-            if (is_array($migratedTimesheet['role']) && isset($migratedTimesheet['role']['id'])) {
-                // Old format: role is an array/object with 'id'
-                $migratedTimesheet['roleId'] = (int) $migratedTimesheet['role']['id'];
-                unset($migratedTimesheet['role']);
-            } else {
-                // Invalid format: remove 'role' key, set 'roleId' to null
-                $migratedTimesheet['roleId'] = null;
-                unset($migratedTimesheet['role']);
-            }
+            // A roleId is newer than the role object (id, name etc.) of the old format
+            $migratedTimesheet['roleId'] ??= isset($migratedTimesheet['role']['id'])
+                ? (int) $migratedTimesheet['role']['id']
+                : null;
+            unset($migratedTimesheet['role']);
         } elseif (!isset($migratedTimesheet['roleId'])) {
             // No role data at all: set roleId to null (for individual timesheets)
             $migratedTimesheet['roleId'] = null;
@@ -129,11 +133,15 @@ class TimesheetMigrationService
     /**
      * Check if timesheet data uses old format (has denormalized activity data, role object, or projectId).
      *
-     * @param array<string, mixed> $timesheetData
-     * @return bool True if old format, false if new format
+     * @param mixed $timesheetData
+     * @return bool True if old format, false if new format or if the data is damaged
      */
-    private function isOldFormat(array $timesheetData): bool
+    private function isOldFormat(mixed $timesheetData): bool
     {
+        if (!is_array($timesheetData)) {
+            return false;
+        }
+
         // Check for projectId (old format - project is derived from activity)
         if (isset($timesheetData['projectId'])) {
             return true;

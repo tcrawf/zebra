@@ -116,7 +116,7 @@ class InstallCommand extends Command
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error(sprintf('Installation failed: %s', $e->getMessage()));
+            $io->error(sprintf('Installation failed: %s', PlainText::format($e->getMessage())));
             return Command::FAILURE;
         }
     }
@@ -250,7 +250,7 @@ class InstallCommand extends Command
 
             // Show output to user
             foreach ($output as $line) {
-                $io->writeln($line);
+                $io->writeln(PlainText::format($line));
             }
 
             if ($returnCode !== 0) {
@@ -415,7 +415,7 @@ class InstallCommand extends Command
         // Generate completion script by executing the source zebra command
         try {
             // Use the source zebra (phar or bin/zebra) to generate the completion script
-            $command = escapeshellarg($sourceZebra) . ' completion bash 2>&1';
+            $command = escapeshellarg($sourceZebra) . ' completion bash';
 
             // Use proc_open with timeout to avoid hanging
             $descriptorspec = [
@@ -493,7 +493,7 @@ class InstallCommand extends Command
             if ($exitCode !== 0 || trim($completionScript) === '') {
                 $io->warning('Could not generate completion script. Skipping autocompletion setup.');
                 if (!empty($stderr)) {
-                    $io->writeln('Error: ' . trim($stderr));
+                    $io->writeln('Error: ' . PlainText::format(trim($stderr)));
                 }
                 return;
             }
@@ -534,7 +534,7 @@ class InstallCommand extends Command
             $io->success(sprintf('Bash autocompletion has been set up in %s', $shellConfigDisplay));
             $io->writeln('Reload your shell configuration with: source ' . $shellConfigDisplay);
         } catch (\Exception $e) {
-            $io->warning(sprintf('Could not set up autocompletion: %s', $e->getMessage()));
+            $io->warning(sprintf('Could not set up autocompletion: %s', PlainText::format($e->getMessage())));
             $io->writeln('You can manually set it up by running:');
             $completionScriptDisplay = str_replace($homeDir, '~', $completionScriptPath);
             $io->writeln(sprintf('    %s completion bash > %s', $installedZebra, $completionScriptDisplay));

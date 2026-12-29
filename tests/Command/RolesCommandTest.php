@@ -413,4 +413,25 @@ class RolesCommandTest extends TestCase
             $this->commandTester->getDisplay()
         );
     }
+
+    public function testNamesAreNotInterpretedAsMarkup(): void
+    {
+        $this->userRepository->method('getById')->willReturn(new User(
+            id: 100,
+            username: 'test',
+            firstname: 'Test',
+            lastname: 'User',
+            name: "<fg=bogus>Test\e[2J",
+            email: 'test@example.com',
+            roles: [new Role(1, null, '<info>Dev</info>', "Full\e]0;title\x07 name")]
+        ));
+
+        $this->commandTester->execute(['user-id' => '100']);
+
+        $display = $this->commandTester->getDisplay();
+        $this->assertStringContainsString('Roles for user: <fg=bogus>Test (ID: 100)', $display);
+        $this->assertStringContainsString('<info>Dev</info>', $display);
+        $this->assertStringContainsString('Full name', $display);
+        $this->assertStringNotContainsString("\e", $display);
+    }
 }

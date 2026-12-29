@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Frame;
 
+use Tcrawf\Zebra\Backup\BackupStorage;
+use Tcrawf\Zebra\Backup\BackupType;
+
 /**
  * Service for migrating frames from old format (denormalized activity data)
  * to new format (normalized activity key only).
@@ -18,10 +21,12 @@ class FrameMigrationService
     /**
      * @param FrameFileStorageFactoryInterface $storageFactory
      * @param string $storageFilename The storage filename (defaults to 'frames.json')
+     * @param BackupStorage $backups
      */
     public function __construct(
         private readonly FrameFileStorageFactoryInterface $storageFactory,
-        string $storageFilename = self::DEFAULT_STORAGE_FILENAME
+        string $storageFilename = self::DEFAULT_STORAGE_FILENAME,
+        private readonly BackupStorage $backups = new BackupStorage()
     ) {
         $this->storageFilename = $storageFilename;
     }
@@ -53,7 +58,7 @@ class FrameMigrationService
 
     /**
      * Migrate all frames from old format to new format.
-     * Rewrites storage files with normalized format.
+     * Makes a backup first, then rewrites storage files with normalized format.
      *
      * @return int Number of frames migrated
      */
@@ -83,6 +88,11 @@ class FrameMigrationService
             } else {
                 $migratedCurrentFrame = $currentFrameData;
             }
+        }
+
+        // The old format holds data that the new one does not, so keep a copy. Without one, nothing is changed.
+        foreach ([BackupType::Frames, BackupType::CurrentFrame] as $type) {
+            $this->backups->create($type, allowDamaged: true);
         }
 
         // Save migrated frames back to storage
@@ -126,15 +136,11 @@ class FrameMigrationService
 
         // Normalize role: convert from old format (role object) to new format (roleId)
         if (isset($migratedFrame['role'])) {
-            if (is_array($migratedFrame['role']) && isset($migratedFrame['role']['id'])) {
-                // Old format: role is an array/object with 'id'
-                $migratedFrame['roleId'] = (int) $migratedFrame['role']['id'];
-                unset($migratedFrame['role']);
-            } else {
-                // Invalid format: remove 'role' key, set 'roleId' to null
-                $migratedFrame['roleId'] = null;
-                unset($migratedFrame['role']);
-            }
+            // A roleId is newer than the role object (id, name etc.) of the old format
+            $migratedFrame['roleId'] ??= isset($migratedFrame['role']['id'])
+                ? (int) $migratedFrame['role']['id']
+                : null;
+            unset($migratedFrame['role']);
         } elseif (!isset($migratedFrame['roleId'])) {
             // No role data at all: set roleId to null (for individual frames)
             $migratedFrame['roleId'] = null;
@@ -146,11 +152,15 @@ class FrameMigrationService
     /**
      * Check if frame data uses old format (has denormalized activity data or role object).
      *
-     * @param array<string, mixed> $frameData
-     * @return bool True if old format, false if new format
+     * @param mixed $frameData
+     * @return bool True if old format, false if new format or if the data is damaged
      */
-    private function isOldFormat(array $frameData): bool
+    private function isOldFormat(mixed $frameData): bool
     {
+        if (!is_array($frameData)) {
+            return false;
+        }
+
         // Check for old activity format
         if (isset($frameData['activity']) && is_array($frameData['activity'])) {
             $activityData = $frameData['activity'];

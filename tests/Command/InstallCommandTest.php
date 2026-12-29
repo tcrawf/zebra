@@ -6,6 +6,9 @@ namespace Tcrawf\Zebra\Tests\Command;
 
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Application;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\Console\Tester\CommandTester;
 use Tcrawf\Zebra\Command\InstallCommand;
 
@@ -547,5 +550,23 @@ class InstallCommandTest extends TestCase
         }
 
         rmdir($dir);
+    }
+
+    public function testCompletionScriptContainsNoWarnings(): void
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->markTestSkipped('This test is for Unix systems');
+        }
+
+        putenv('HOME=' . $this->tempDir);
+        $zebra = $this->tempDir . '/zebra';
+        file_put_contents($zebra, "#!/bin/sh\necho 'Warning: no token' >&2\necho 'complete zebra'\n");
+        chmod($zebra, 0755);
+
+        $setup = new \ReflectionMethod($this->command, 'setupAutocompletion');
+        $io = new SymfonyStyle(new ArrayInput([]), new BufferedOutput());
+        $setup->invoke($this->command, $zebra, $zebra, $this->tempDir, $io);
+
+        $this->assertSame("complete zebra\n", file_get_contents($this->tempDir . '/zebra_completion.sh'));
     }
 }

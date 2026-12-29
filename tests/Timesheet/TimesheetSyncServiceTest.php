@@ -15,6 +15,7 @@ use Tcrawf\Zebra\Timesheet\TimesheetFactory;
 use Tcrawf\Zebra\Timesheet\TimesheetInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetSyncService;
 use Tcrawf\Zebra\Timesheet\ZebraTimesheetRepositoryInterface;
+use Tcrawf\Zebra\Uuid\Uuid;
 
 class TimesheetSyncServiceTest extends TestCase
 {
@@ -165,10 +166,18 @@ class TimesheetSyncServiceTest extends TestCase
             ->with(12345)
             ->willReturn(null);
 
+        // Its own random ID could belong to another local timesheet
+        $this->localRepository
+            ->method('allocateUnusedUuid')
+            ->willReturn(Uuid::fromHex('abcdef12'));
+
         $this->localRepository
             ->expects($this->once())
             ->method('save')
-            ->with($remoteTimesheet);
+            ->with($this->callback(static fn(TimesheetInterface $timesheet): bool => $timesheet->uuid === 'abcdef12'
+                && $timesheet->zebraId === 12345
+                && $timesheet->time === 2.5
+                && $timesheet->description === 'Remote description'));
 
         $result = $this->syncService->pullFromZebra($date);
 
