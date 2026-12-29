@@ -186,7 +186,7 @@ The description follows the activity and starts with a `+`: `zebra start my_acti
 #### Task Management
 
 - **task:create** - Create a new task
-- **task:list** - List tasks (completed tasks are hidden by default)
+- **task:list** - List tasks (completed tasks are hidden by default; `--due-before` with a date includes that day)
 - **task:edit** - Edit an existing task
 - **task:complete** - Mark a task as completed
 - **task:delete** - Delete a task

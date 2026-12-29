@@ -6,6 +6,7 @@ namespace Tcrawf\Zebra\Command\Autocompletion;
 
 use Symfony\Component\Console\Completion\CompletionInput;
 use Symfony\Component\Console\Completion\CompletionSuggestions;
+use Tcrawf\Zebra\Command\PlainText;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 
 class ActivityAutocompletion
@@ -50,7 +51,7 @@ class ActivityAutocompletion
         foreach ($aliases as $alias) {
             $aliasLower = strtolower($alias);
             if (str_starts_with($aliasLower, $incompleteLower)) {
-                $suggestions->suggestValue($alias);
+                $suggestions->suggestValue(PlainText::format($alias));
             }
         }
 
@@ -59,7 +60,7 @@ class ActivityAutocompletion
             // Skip if name is same as an alias (already suggested)
             if (!in_array($name, $aliases, true)) {
                 if (str_starts_with(strtolower($name), $incompleteLower)) {
-                    $suggestions->suggestValue($name);
+                    $suggestions->suggestValue(PlainText::format($name));
                 }
             }
         }

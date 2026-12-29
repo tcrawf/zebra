@@ -17,6 +17,7 @@ use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Command\Autocompletion\TaskAutocompletion;
 use Tcrawf\Zebra\Command\PlainText;
 use Tcrawf\Zebra\Command\Trait\ActivityResolutionTrait;
+use Tcrawf\Zebra\Editor\EditedJson;
 use Tcrawf\Zebra\Editor\EditorException;
 use Tcrawf\Zebra\Editor\ExternalEditor;
 use Tcrawf\Zebra\EntityKey\EntityKey;
@@ -32,6 +33,20 @@ use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 class EditCommand extends Command
 {
     use ActivityResolutionTrait;
+    use TaskOutputTrait;
+
+    /** Types of the values in the JSON that the user edits */
+    private const array EDITED_TYPES = [
+        'summary' => ['string'],
+        'status' => ['string', 'null'],
+        'activity' => ['array', 'null'],
+        'activity.key' => ['array'],
+        'activity.key.id' => ['string', 'int'],
+        'activity.key.source' => ['string'],
+        'due' => ['string', 'null'],
+        'issueTags' => ['array', 'null'],
+        'completionNote' => ['string', 'null'],
+    ];
 
     public function __construct(
         private readonly TaskRepositoryInterface $taskRepository,
@@ -96,7 +111,7 @@ class EditCommand extends Command
         // Get existing task
         $task = $this->taskRepository->get($uuid);
         if ($task === null) {
-            $io->error("Task with UUID '{$uuid}' not found");
+            $io->error(PlainText::format("Task with UUID '{$uuid}' not found"));
             return Command::FAILURE;
         }
 
@@ -142,7 +157,7 @@ class EditCommand extends Command
             } else {
                 $activity = $this->resolveActivity($activityIdentifier, $io);
                 if ($activity === null) {
-                    $io->error("Activity '{$activityIdentifier}' not found");
+                    $io->error(PlainText::format("Activity '{$activityIdentifier}' not found"));
                     return Command::FAILURE;
                 }
             }
@@ -157,7 +172,7 @@ class EditCommand extends Command
                 try {
                     $dueAt = Carbon::parse($dueStr);
                 } catch (\Exception $e) {
-                    $io->error("Invalid due date format: {$dueStr}. Use ISO 8601 format.");
+                    $io->error(PlainText::format("Invalid due date format: {$dueStr}. Use ISO 8601 format."));
                     return Command::FAILURE;
                 }
             }
@@ -191,7 +206,7 @@ class EditCommand extends Command
                     return Command::FAILURE;
                 }
             } catch (\ValueError $e) {
-                $io->error("Invalid status '{$statusStr}'. Valid values: open, in-progress");
+                $io->error(PlainText::format("Invalid status '{$statusStr}'. Valid values: open, in-progress"));
                 return Command::FAILURE;
             }
         }
@@ -213,22 +228,11 @@ class EditCommand extends Command
             $this->taskRepository->update($updatedTask);
 
             $io->success('Task updated successfully');
-            $io->writeln(sprintf('UUID: %s', $updatedTask->uuid));
-            $io->writeln(sprintf('Summary: %s', $updatedTask->summary));
-            $io->writeln(sprintf('Status: %s', $updatedTask->status->value));
-            if (!empty($updatedTask->issueTags)) {
-                $io->writeln(sprintf('Issue tags: %s', implode(', ', $updatedTask->issueTags)));
-            }
-            if ($updatedTask->activity !== null) {
-                $io->writeln(sprintf('Activity: %s', $updatedTask->activity->name));
-            }
-            if ($updatedTask->dueAt !== null) {
-                $io->writeln(sprintf('Due: %s', $updatedTask->dueAt->toDateTimeString()));
-            }
+            $this->writeTask($io, $updatedTask);
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::format($e->getMessage()));
             return Command::FAILURE;
         }
     }
@@ -295,7 +299,7 @@ class EditCommand extends Command
             }
 
             try {
-                $editedData = json_decode($editedJson, true, 512, JSON_THROW_ON_ERROR);
+                $editedData = EditedJson::decode($editedJson, self::EDITED_TYPES);
 
                 // Validate required fields
                 if (!isset($editedData['summary'])) {
@@ -315,20 +319,25 @@ class EditCommand extends Command
                 if (array_key_exists('activity', $editedData)) {
                     if ($editedData['activity'] === null) {
                         $activity = null;
-                    } elseif (isset($editedData['activity']['key'])) {
-                        $identifier = $editedData['activity']['key']['id'];
-                        $source = EntitySource::from($editedData['activity']['key']['source']);
+                    } elseif (
+                        isset($editedData['activity']['key'])
+                        && $editedData['activity']['key'] !== ($data['activity']['key'] ?? null)
+                    ) {
+                        $identifier = (string) ($editedData['activity']['key']['id'] ?? '');
 
                         // Try to resolve by alias first
                         $newActivity = $this->activityRepository->getByAlias($identifier);
 
                         if ($newActivity === null) {
                             // Not found by alias, try as ID
-                            if (ctype_digit($identifier)) {
-                                $entityKey = new EntityKey($source, (int) $identifier);
-                            } else {
-                                $entityKey = EntityKey::local($identifier);
-                            }
+                            $source = EntitySource::tryFrom($editedData['activity']['key']['source'] ?? '');
+                            $entityKey = match (true) {
+                                $source === null => throw new \RuntimeException(
+                                    'The source of the activity must be "local" or "zebra".'
+                                ),
+                                ctype_digit($identifier) => EntityKey::zebra((int) $identifier),
+                                default => EntityKey::local($identifier),
+                            };
                             $newActivity = $this->activityRepository->get($entityKey);
                         }
 
@@ -345,7 +354,7 @@ class EditCommand extends Command
                 if (array_key_exists('due', $editedData)) {
                     if ($editedData['due'] === null) {
                         $dueAt = null;
-                    } else {
+                    } elseif ($editedData['due'] !== $data['due']) {
                         try {
                             $dueAt = Carbon::parse($editedData['due']);
                         } catch (\Exception $e) {
@@ -356,8 +365,11 @@ class EditCommand extends Command
 
                 // Parse issue tags
                 $issueTags = $task->issueTags;
-                if (isset($editedData['issueTags']) && is_array($editedData['issueTags'])) {
-                    $issueTags = $editedData['issueTags'];
+                if (isset($editedData['issueTags'])) {
+                    $issueTags = array_values($editedData['issueTags']);
+                    if (!array_all($issueTags, static fn(mixed $tag): bool => is_string($tag))) {
+                        throw new \RuntimeException('"issueTags" must be a list of texts in quotes.');
+                    }
                 }
 
                 // If summary changed, extract tags from new summary and merge with existing tags
@@ -406,44 +418,23 @@ class EditCommand extends Command
                 $this->taskRepository->update($updatedTask);
 
                 $io->success('Task updated successfully');
-                $io->writeln(sprintf('UUID: %s', $updatedTask->uuid));
-                $io->writeln(sprintf('Summary: %s', $updatedTask->summary));
-                $io->writeln(sprintf('Status: %s', $updatedTask->status->value));
-                if (!empty($updatedTask->issueTags)) {
-                    $io->writeln(sprintf('Issue tags: %s', implode(', ', $updatedTask->issueTags)));
-                }
-                if ($updatedTask->activity !== null) {
-                    $io->writeln(sprintf('Activity: %s', $updatedTask->activity->name));
-                }
-                if ($updatedTask->dueAt !== null) {
-                    $io->writeln(sprintf('Due: %s', $updatedTask->dueAt->toDateTimeString()));
-                }
+                $this->writeTask($io, $updatedTask);
 
                 return Command::SUCCESS;
-            } catch (\JsonException $e) {
-                $io->writeln('<fg=red>Invalid JSON: ' . $e->getMessage() . '</fg=red>');
-                $retry = $io->confirm('Would you like to edit again?', true);
-                if (!$retry) {
-                    return Command::FAILURE;
-                }
-                $text = $editedJson; // Use the invalid JSON as starting point for retry
-                continue;
-            } catch (\RuntimeException $e) {
-                $io->writeln('<fg=red>' . $e->getMessage() . '</fg=red>');
-                $retry = $io->confirm('Would you like to edit again?', true);
-                if (!$retry) {
-                    return Command::FAILURE;
-                }
-                $text = $editedJson; // Use the edited JSON as starting point for retry
-                continue;
             } catch (\Exception $e) {
-                $io->writeln('<fg=red>An error occurred: ' . $e->getMessage() . '</fg=red>');
-                $retry = $io->confirm('Would you like to edit again?', true);
-                if (!$retry) {
+                $io->writeln(sprintf(
+                    '<fg=red>%s%s</fg=red>',
+                    $e instanceof \JsonException ? 'Invalid JSON: ' : '',
+                    PlainText::format($e->getMessage())
+                ));
+                if (!$input->isInteractive()) {
+                    $io->writeln('The task was not changed.');
+                    return Command::FAILURE;
+                }
+                if (!$io->confirm('Would you like to edit again?', true)) {
                     return Command::FAILURE;
                 }
                 $text = $editedJson; // Use the edited JSON as starting point for retry
-                continue;
             }
         }
     }

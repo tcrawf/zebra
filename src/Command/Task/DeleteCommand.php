@@ -12,6 +12,7 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Autocompletion\TaskAutocompletion;
+use Tcrawf\Zebra\Command\PlainText;
 use Tcrawf\Zebra\Task\TaskRepositoryInterface;
 
 class DeleteCommand extends Command
@@ -45,16 +46,16 @@ class DeleteCommand extends Command
         // Check if task exists
         $task = $this->taskRepository->get($uuid);
         if ($task === null) {
-            $io->error("Task with UUID '{$uuid}' not found");
+            $io->error(PlainText::format("Task with UUID '{$uuid}' not found"));
             return Command::FAILURE;
         }
 
         try {
             $this->taskRepository->remove($uuid);
-            $io->success(sprintf('Task "%s" deleted successfully', $task->summary));
+            $io->success(sprintf('Task "%s" deleted successfully', PlainText::format($task->summary)));
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::format($e->getMessage()));
             return Command::FAILURE;
         }
     }
