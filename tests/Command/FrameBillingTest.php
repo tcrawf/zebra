@@ -19,6 +19,7 @@ use Tcrawf\Zebra\Frame\FrameFileStorageFactoryInterface;
 use Tcrawf\Zebra\Frame\FrameRepository;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Report\ReportService;
+use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Tests\Helper\InMemoryFileStorage;
 use Tcrawf\Zebra\Tests\Helper\TestEntityFactory;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepository;
@@ -41,6 +42,7 @@ class FrameBillingTest extends TestCase
     private ReportService $reportService;
     private ProjectRepositoryInterface $projects;
     private Activity $activity;
+    private bool $isActivityKnown = true;
     private string $originalTimezone;
 
     protected function setUp(): void
@@ -55,9 +57,13 @@ class FrameBillingTest extends TestCase
         $project = TestEntityFactory::createProject($this->activity->projectEntityKey, 'Project');
 
         $activities = $this->createStub(ActivityRepositoryInterface::class);
-        $activities->method('get')->willReturn($this->activity);
+        $activities->method('get')->willReturnCallback(
+            fn(): ?Activity => $this->isActivityKnown ? $this->activity : null
+        );
         $users = $this->createStub(UserRepositoryInterface::class);
-        $users->method('getCurrentUserRoleById')->willReturn(TestEntityFactory::createRole());
+        $users->method('getCurrentUserRoleById')->willReturnCallback(
+            static fn(int $id): Role => new Role($id, null, "Role {$id}")
+        );
         $this->projects = $this->createStub(ProjectRepositoryInterface::class);
         $this->projects->method('get')->willReturn($project);
 
@@ -171,7 +177,7 @@ class FrameBillingTest extends TestCase
             null,
             2.0,
             Carbon::parse(self::DAY, 'Europe/Zurich'),
-            TestEntityFactory::createRole(),
+            new Role(1, null, 'Role 1'),
             false,
             [$second->uuid]
         ));
@@ -179,6 +185,99 @@ class FrameBillingTest extends TestCase
 
         $total = array_sum(array_map(static fn($timesheet) => $timesheet->time, $this->timesheets->all()));
         $this->assertSame(3.0, $total);
+    }
+
+    public function testFramesOfDifferentRolesGetTheirOwnTimesheets(): void
+    {
+        $this->addFrame('09:00', '10:00', 'AB-1 text', 1);
+        $this->addFrame('10:00', '12:00', 'AB-1 text', 2);
+        $this->addFrame('13:00', '16:00', 'AB-1 text', null);
+        $this->createTimesheets();
+        $this->createTimesheets();
+
+        $hours = [];
+        foreach ($this->timesheets->all() as $timesheet) {
+            $hours[$timesheet->individualAction ? 'individual' : $timesheet->roleId] = $timesheet->time;
+        }
+        ksort($hours);
+        $this->assertSame([1 => 1.0, 2 => 2.0, 'individual' => 3.0], $hours);
+    }
+
+    public function testOldTimesheetWithSeveralRolesIsNotBilledAgain(): void
+    {
+        $first = $this->addFrame('09:00', '10:00', 'AB-1 text', 1);
+        $second = $this->addFrame('10:00', '12:00', 'AB-1 text', 2);
+        $this->saveTimesheet(3.0, self::DAY, [$first->uuid, $second->uuid]);
+        $output = $this->createTimesheets();
+
+        $this->assertSame(3.0, $this->getOnlyTimesheet()->time);
+        $this->assertStringContainsString("have another activity or role: {$second->uuid}", $output);
+    }
+
+    public function testFrameOfTimesheetOnAnotherDayIsNotBilledAgain(): void
+    {
+        $frame = $this->addFrame('09:00', '10:00', 'AB-1 text');
+        $this->saveTimesheet(1.0, '2026-03-09', [$frame->uuid]);
+        $output = $this->createTimesheets();
+
+        $this->getOnlyTimesheet();
+        $this->assertStringContainsString('already in timesheet', $output);
+        $this->assertStringContainsString('of 2026-03-09 (1.00 hours)', $output);
+    }
+
+    public function testNewFrameIsBilledAlthoughTheEarlierTimesheetWasMoved(): void
+    {
+        $frame = $this->addFrame('09:00', '10:00', 'AB-1 text');
+        $this->saveTimesheet(1.0, '2026-03-09', [$frame->uuid]);
+        $this->addFrame('13:00', '15:00', 'AB-1 text');
+        $this->createTimesheets();
+
+        $hours = array_map(
+            static fn($timesheet) => [$timesheet->date->format('Y-m-d'), $timesheet->time],
+            array_values($this->timesheets->all())
+        );
+        sort($hours);
+        $this->assertSame([['2026-03-09', 1.0], [self::DAY, 2.0]], $hours);
+    }
+
+    public function testSecondDayOfFrameOverMidnightIsBilledAfterTheFirstTimesheetWasMoved(): void
+    {
+        $frame = $this->addFrame('22:00', '2026-03-11 01:00', 'AB-1 late');
+        $this->saveTimesheet(2.0, '2026-03-11', [$frame->uuid]);
+        $this->createTimesheets(self::DAY);
+
+        $this->assertSame(2.0, $this->getOnlyTimesheet()->time, 'The moved timesheet contains the first day');
+    }
+
+    public function testFrameWithoutTimeGetsNoTimesheet(): void
+    {
+        $this->addFrame('09:00', '09:00', 'AB-1 text');
+        $output = $this->createTimesheets();
+
+        $this->assertSame([], $this->timesheets->all());
+        $this->assertStringContainsString('Skipped frames without any time', $output);
+    }
+
+    public function testFrameWithUnknownActivityIsSkippedWithWarning(): void
+    {
+        $this->addFrame('09:00', '10:00', 'AB-1 text');
+        $this->isActivityKnown = false;
+        $output = $this->createTimesheets();
+
+        $this->assertSame([], $this->timesheets->all());
+        $this->assertStringContainsString('its activity (ID', $output);
+        $this->assertStringContainsString('does not exist in the project data', $output);
+    }
+
+    public function testChangedFrameActivityIsReported(): void
+    {
+        $frame = $this->addFrame('09:00', '10:00', 'AB-1 text', 1);
+        $this->createTimesheets();
+        $this->frames->update($this->createFrame('09:00', '10:00', 'AB-1 text', $frame->uuid, 2));
+        $output = $this->createTimesheets();
+
+        $this->assertSame(1, $this->getOnlyTimesheet()->roleId);
+        $this->assertStringContainsString("have another activity or role: {$frame->uuid}", $output);
     }
 
     public function testFrameOverMidnightIsSplitBetweenTheDays(): void
@@ -251,7 +350,7 @@ class FrameBillingTest extends TestCase
     private function createTimesheets(string $date = self::DAY): string
     {
         return $this->execute(
-            new TimesheetFromFramesCommand($this->frames, $this->reportService, $this->timesheets),
+            new TimesheetFromFramesCommand($this->frames, $this->timesheets),
             ['--date' => $date]
         );
     }
@@ -268,16 +367,38 @@ class FrameBillingTest extends TestCase
         return (string) preg_replace('/ *\n */', ' ', $tester->getDisplay());
     }
 
-    private function addFrame(string $start, string $stop, string $description): Frame
+    /**
+     * @param list<string> $frameUuids
+     */
+    private function saveTimesheet(float $time, string $date, array $frameUuids): void
     {
-        $frame = $this->createFrame($start, $stop, $description);
+        $this->timesheets->save(TimesheetFactory::create(
+            $this->activity,
+            'AB-1 text',
+            null,
+            $time,
+            Carbon::parse($date, 'Europe/Zurich'),
+            new Role(1, null, 'Role 1'),
+            false,
+            $frameUuids
+        ));
+    }
+
+    private function addFrame(string $start, string $stop, string $description, int|null $roleId = 1): Frame
+    {
+        $frame = $this->createFrame($start, $stop, $description, null, $roleId);
         $this->frames->save($frame);
 
         return $frame;
     }
 
-    private function createFrame(string $start, string $stop, string $description, string|null $uuid = null): Frame
-    {
+    private function createFrame(
+        string $start,
+        string $stop,
+        string $description,
+        string|null $uuid = null,
+        int|null $roleId = 1
+    ): Frame {
         $parse = static fn(string $time): Carbon => Carbon::parse(
             strlen($time) === 5 ? self::DAY . ' ' . $time : $time,
             'Europe/Zurich'
@@ -288,8 +409,8 @@ class FrameBillingTest extends TestCase
             $parse($start),
             $parse($stop),
             $this->activity,
-            false,
-            null,
+            $roleId === null,
+            $roleId === null ? null : new Role($roleId, null, "Role {$roleId}"),
             $description
         );
     }
