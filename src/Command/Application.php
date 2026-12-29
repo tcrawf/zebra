@@ -185,7 +185,7 @@ class Application extends SymfonyApplication
                 $this->activityOrProjectAutocompletion
             )
         );
-        $this->addCommand(new StopCommand($this->track));
+        $this->addCommand(new StopCommand($this->track, $this->frameRepository));
         $this->addCommand(new StatusCommand($this->track, $this->timezoneFormatter, $this->projectRepository));
         $this->addCommand(new CancelCommand($this->track));
         $this->addCommand(
@@ -193,7 +193,9 @@ class Application extends SymfonyApplication
                 $this->track,
                 $this->frameRepository,
                 $this->frameAutocompletion,
-                $this->timezoneFormatter
+                $this->timezoneFormatter,
+                $this->userRepository,
+                $this->configStorage
             )
         );
         $this->addCommand(
@@ -241,10 +243,13 @@ class Application extends SymfonyApplication
                 $this->activityRepository,
                 $this->userRepository,
                 $this->frameAutocompletion,
-                $this->projectRepository
+                $this->projectRepository,
+                $this->timesheetRepository
             )
         );
-        $this->addCommand(new RemoveCommand($this->frameRepository, $this->frameAutocompletion));
+        $this->addCommand(
+            new RemoveCommand($this->frameRepository, $this->frameAutocompletion, $this->timesheetRepository)
+        );
         $this->addCommand(new ConfigCommand($this->configStorage));
         $this->addCommand(new ReportCommand($this->frameRepository, $this->reportService));
         $this->addCommand(

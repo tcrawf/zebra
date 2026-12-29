@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Command\Trait;
 
+use Symfony\Component\Console\Exception\InvalidArgumentException;
 use Symfony\Component\Console\Input\InputInterface;
 
 /**
@@ -13,77 +14,53 @@ trait ArgumentParsingTrait
 {
     /**
      * Parse activity arguments and extract description from + syntax.
-     * Returns an array with 'activity' and 'description' keys.
+     * The activity comes first: "svv +fix the login" or "svv +"fix the login"". Everything after the first + belongs
+     * to the description, so the activity cannot follow it. Without activity, "+ABC-1 more" is only a description.
      *
      * @param InputInterface $input
      * @return array{activity: string|null, description: string|null}
+     * @throws InvalidArgumentException If there are words that belong neither to the activity nor to the description
      */
     protected function parseActivityArguments(InputInterface $input): array
     {
-        $args = $input->getArgument('activity');
-        // Ensure args is always an array (IS_ARRAY should guarantee this, but ensure type safety)
-        if (!is_array($args)) {
-            $args = [$args];
+        $args = array_values((array) $input->getArgument('activity'));
+        $firstPlusIndex = array_find_key($args, static fn(string $arg): bool => str_starts_with($arg, '+'));
+        $activityArgs = array_slice($args, 0, $firstPlusIndex);
+        $descriptionArgs = $firstPlusIndex === null ? [] : array_slice($args, $firstPlusIndex);
+
+        if (count($activityArgs) > 1) {
+            $activity = array_shift($activityArgs);
+            throw new InvalidArgumentException(sprintf(
+                'Unexpected words after the activity "%s": "%s". Put a + in front of the description: ' .
+                'zebra %s %1$s +"%2$s". If the words belong to the activity or project name, put quotes around it.',
+                $activity,
+                implode(' ', $activityArgs),
+                $this->getName()
+            ));
         }
 
-        $activityIdentifier = null;
-        $descriptionFromPlus = null;
-        $plusFound = false;
-        $descriptionParts = [];
-        $nonPlusArgs = [];
-
-        // Collect all non-+ args and +description parts
-        // Args after a + are part of the description
-        foreach ($args as $arg) {
-            if (str_starts_with($arg, '+')) {
-                $plusFound = true;
-                // Extract description part (everything after the +)
-                $descriptionPart = ltrim($arg, '+');
-                if ($descriptionPart !== '') {
-                    $descriptionParts[] = $descriptionPart;
-                }
-            } elseif ($plusFound) {
-                // After finding +, all subsequent args are part of description
-                $descriptionParts[] = $arg;
-            } else {
-                // Before finding +, collect as potential activity args
-                $nonPlusArgs[] = $arg;
-            }
-        }
-
-        // Join description parts if any were found
-        if (!empty($descriptionParts)) {
-            $descriptionFromPlus = implode(' ', $descriptionParts);
-        }
-
-        // Find activity identifier
-        if (count($nonPlusArgs) === 1) {
-            // If there's exactly one non-+ arg, it's the activity
-            // (works for both "svv +desc" and "+desc svv")
-            $activityIdentifier = $nonPlusArgs[0];
-        } elseif (!empty($nonPlusArgs)) {
-            // Multiple non-+ args: first one before + is activity, rest after + are description
-            // Find where + appears in the original args
-            $firstPlusIndex = null;
-            foreach ($args as $index => $arg) {
-                if (str_starts_with($arg, '+')) {
-                    $firstPlusIndex = $index;
-                    break;
-                }
-            }
-
-            if ($firstPlusIndex !== null) {
-                // Activity is the last arg before the first +
-                $activityIdentifier = $args[$firstPlusIndex - 1] ?? null;
-            } else {
-                // No + found, first arg is the activity
-                $activityIdentifier = $nonPlusArgs[0];
-            }
-        }
+        $descriptionParts = array_filter(
+            array_map(
+                static fn(string $arg): string => str_starts_with($arg, '+') ? ltrim($arg, '+') : $arg,
+                $descriptionArgs
+            ),
+            static fn(string $part): bool => $part !== ''
+        );
 
         return [
-            'activity' => $activityIdentifier,
-            'description' => $descriptionFromPlus,
+            'activity' => $activityArgs[0] ?? null,
+            'description' => $descriptionParts === [] ? null : implode(' ', $descriptionParts),
         ];
+    }
+
+    /**
+     * Explain how to give the activity, because "+description activity" is read as a description only.
+     */
+    private function getActivityRequiredMessage(): string
+    {
+        return sprintf(
+            'Activity is required. Put it before the description: zebra %s <activity> +"description"',
+            $this->getName()
+        );
     }
 }

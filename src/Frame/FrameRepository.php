@@ -167,6 +167,22 @@ class FrameRepository implements FrameRepositoryInterface
     }
 
     /**
+     * {@inheritdoc}
+     */
+    public function findOverlapping(FrameInterface $frame): ?FrameInterface
+    {
+        $now = Carbon::now()->timestamp;
+        $start = $frame->getStartTimestamp();
+        $stop = $frame->getStopTimestamp() ?? $now;
+
+        return array_find(
+            array_filter([...$this->all(), $this->getCurrent()]),
+            static fn(FrameInterface $other): bool => $other->uuid !== $frame->uuid
+                && max($start, $other->getStartTimestamp()) < min($stop, $other->getStopTimestamp() ?? $now)
+        );
+    }
+
+    /**
      * Get frames within a date range.
      * Filters frames by their start time.
      *
@@ -588,6 +604,14 @@ class FrameRepository implements FrameRepositoryInterface
             );
         }
 
+        // The frame was saved before, but zebra was interrupted before it could clear the current frame
+        $savedFrame = $this->get($currentFrame->uuid);
+        if ($savedFrame !== null && $savedFrame->getStartTimestamp() === $currentFrame->getStartTimestamp()) {
+            $this->clearCurrent();
+
+            return $savedFrame;
+        }
+
         // Create a completed version of the frame
         $completedFrame = FrameFactory::withStopTime(
             $currentFrame,
@@ -689,7 +713,7 @@ class FrameRepository implements FrameRepositoryInterface
     /**
      * Get the last used role for a given activity.
      * Returns the role from the most recent completed frame (not active) for the activity.
-     * Skips individual frames and frames without roles.
+     * Skips individual frames, frames without roles and roles that the user no longer has.
      *
      * @param ActivityInterface $activity The activity to find the last used role for
      * @return RoleInterface|null The last used role, or null if no frames exist for the activity
@@ -727,8 +751,15 @@ class FrameRepository implements FrameRepositoryInterface
             return $b->startTime->timestamp <=> $a->startTime->timestamp;
         });
 
-        // Return the role from the most recent frame
-        return $activityFrames[0]->role;
+        $roleIds = array_unique(array_map(static fn(FrameInterface $frame): ?int => $frame->roleId, $activityFrames));
+        foreach (array_filter($roleIds) as $roleId) {
+            $role = $this->userRepository->getCurrentUserRoleById($roleId);
+            if ($role !== null) {
+                return $role;
+            }
+        }
+
+        return null;
     }
 
     /**

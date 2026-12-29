@@ -161,18 +161,20 @@ zebra timesheet:push
 
 #### Time Tracking
 
-- **start** - Start tracking time for an activity
+- **start** - Start tracking time for an activity (`--stop` stops the running one at the same time)
 - **stop** - Stop the currently running time tracking session
 - **status** - Display the current tracking status
 - **cancel** - Cancel the last start command (time will not be recorded)
-- **restart** - Restart tracking time for a previously stopped activity
-- **add** - Add time to an activity that was not tracked live
+- **restart** - Restart tracking time for a previously stopped activity (`--stop` as for `start`)
+- **add** - Add time to an activity that was not tracked live (`--force` allows overlapping times)
+
+The description follows the activity and starts with a `+`: `zebra start my_activity +Fix the login`. Without an activity, Zebra uses the last one with the same issue keys: `zebra start "+ABC-123 more work"`.
 
 #### Frame Management
 
 - **frames** - Display all frame IDs
-- **edit** - Edit an existing frame
-- **remove** - Remove a frame
+- **edit** - Edit an existing frame (`--force` allows overlapping times)
+- **remove** - Remove a frame (scripts need `--force`, because there is no confirmation)
 
 #### Project & Activity Management
 
@@ -184,7 +186,7 @@ zebra timesheet:push
 #### Task Management
 
 - **task:create** - Create a new task
-- **task:list** - List tasks (completed tasks are hidden by default)
+- **task:list** - List tasks (completed tasks are hidden by default; `--due-before` with a date includes that day)
 - **task:edit** - Edit an existing task
 - **task:complete** - Mark a task as completed
 - **task:delete** - Delete a task

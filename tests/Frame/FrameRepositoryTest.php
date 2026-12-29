@@ -699,7 +699,6 @@ class FrameRepositoryTest extends RepositoryTestCase
 
         // save() is called to save the completed frame
         $frameStorage
-            ->expects($this->once())
             ->method('read')
             ->willReturn([]);
 

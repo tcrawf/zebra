@@ -83,6 +83,28 @@ class FrameFormatter
         return sprintf('%02d:%02d:%02d', $hours, $minutes, $seconds);
     }
 
+    /**
+     * Describe a frame in a message, e.g. "frame 1a2b3c4d (2026-03-10 09:00 - 12:00, Coding)".
+     */
+    public static function summarize(FrameInterface $frame): string
+    {
+        $start = self::formatStart($frame);
+        $stop = self::formatStop($frame);
+        $stopFormatted = match (true) {
+            $stop === null => 'still running',
+            $stop->isSameDay($start) => $stop->format('H:i'),
+            default => $stop->format('Y-m-d H:i'),
+        };
+
+        return sprintf(
+            'frame %s (%s - %s, %s)',
+            $frame->uuid,
+            $start->format('Y-m-d H:i'),
+            $stopFormatted,
+            $frame->activity->name
+        );
+    }
+
     public static function formatForDisplay(FrameInterface $frame, string|null $timezone = null): array
     {
         return [

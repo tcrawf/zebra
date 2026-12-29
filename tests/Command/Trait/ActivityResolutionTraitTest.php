@@ -14,6 +14,7 @@ use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Command\Trait\ActivityResolutionTrait;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
+use Tcrawf\Zebra\Exception\AmbiguousInputException;
 use Tcrawf\Zebra\Project\Project;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Tests\Helper\TestEntityFactory;
@@ -88,6 +89,16 @@ class ActivityResolutionTraitTest extends TestCase
         $this->assertStringContainsString("Multiple activities found matching 'coding'", $this->output->fetch());
     }
 
+    public function testInputThatEndsBeforeTheAnswerIsExplained(): void
+    {
+        $project = $this->project(100, 'App', [$this->activity(1, 'First'), $this->activity(2, 'Second')]);
+
+        $this->expectException(AmbiguousInputException::class);
+        $this->expectExceptionMessage("Several activities match 'app'");
+
+        $this->resolve('app', [], [], [$project]);
+    }
+
     public function testOutOfRangeSelectionIsAskedAgain(): void
     {
         $project = $this->project(100, 'App', [$this->activity(1, 'First'), $this->activity(2, 'Second')]);
@@ -96,6 +107,30 @@ class ActivityResolutionTraitTest extends TestCase
 
         $this->assertSame('Second', $selected?->name);
         $this->assertStringContainsString('number between 1 and 2', $this->output->fetch());
+    }
+
+    public function testLocalProjectIsShownWithNameAndStatus(): void
+    {
+        $projectKey = EntityKey::local('aaaaaaaa');
+        $first = TestEntityFactory::createLocalActivity(name: 'First', projectEntityKey: $projectKey);
+        $second = TestEntityFactory::createLocalActivity(name: 'Second', projectEntityKey: $projectKey);
+        $project = TestEntityFactory::createProject($projectKey, 'Own <b>project', null, 1, [$first, $second]);
+
+        $this->assertSame($first, $this->resolve('own', [], [], [$project], answers: "1\n"));
+        $this->assertStringContainsString('Own <b>project (active) - First', $this->output->fetch());
+    }
+
+    public function testAmbiguousMatchFailsWithoutInteraction(): void
+    {
+        $project = $this->project(100, 'App', [$this->activity(1, 'First'), $this->activity(2, 'Second')]);
+
+        try {
+            $this->resolve('app', [], [], [$project], interactive: false);
+            $this->fail('No activity was selected.');
+        } catch (AmbiguousInputException $e) {
+            $this->assertStringContainsString('Use the alias or ID', $e->getMessage());
+            $this->assertStringContainsString('Second - ID 2', $this->output->fetch());
+        }
     }
 
     public function testActivityOfClosedProjectIsOnlyFoundByIdWhenAllowed(): void
@@ -118,7 +153,8 @@ class ActivityResolutionTraitTest extends TestCase
         array $aliasMatches = [],
         array $projects = [],
         bool $includeInactive = false,
-        string $answers = ''
+        string $answers = '',
+        bool $interactive = true
     ): ActivityInterface|null {
         $activityRepository = $this->createStub(ActivityRepositoryInterface::class);
         $activityRepository->method('getByAlias')->willReturnCallback(
@@ -174,6 +210,7 @@ class ActivityResolutionTraitTest extends TestCase
         fwrite($stream, $answers);
         rewind($stream);
         $input->setStream($stream);
+        $input->setInteractive($interactive);
 
         return $resolver->resolveActivity($identifier, new SymfonyStyle($input, $this->output));
     }

@@ -14,21 +14,36 @@ use Symfony\Component\Console\Completion\CompletionInput;
 use Symfony\Component\Console\Completion\CompletionSuggestions;
 use Symfony\Component\Console\Question\ChoiceQuestion;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Tcrawf\Zebra\Activity\ActivityInterface;
 use Tcrawf\Zebra\Command\Autocompletion\FrameAutocompletion;
+use Tcrawf\Zebra\Command\Trait\ErrorOutputTrait;
+use Tcrawf\Zebra\Command\Trait\FrameResolutionTrait;
+use Tcrawf\Zebra\Command\Trait\RoleResolutionTrait;
+use Tcrawf\Zebra\Command\Trait\StoppedFrameTrait;
+use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
 use Tcrawf\Zebra\Exception\FrameAlreadyStartedException;
-use Tcrawf\Zebra\Exception\InvalidTimeException;
+use Tcrawf\Zebra\Frame\FrameFormatter;
 use Tcrawf\Zebra\Frame\FrameInterface;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
+use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\Track\TrackInterface;
+use Tcrawf\Zebra\User\UserRepositoryInterface;
 
 class RestartCommand extends Command
 {
+    use FrameResolutionTrait;
+    use RoleResolutionTrait;
+    use StoppedFrameTrait;
+    use ErrorOutputTrait;
+
     public function __construct(
         private readonly TrackInterface $track,
         private readonly FrameRepositoryInterface $frameRepository,
         private readonly FrameAutocompletion $autocompletion,
-        private readonly TimezoneFormatter $timezoneFormatter
+        private readonly TimezoneFormatter $timezoneFormatter,
+        private readonly UserRepositoryInterface $userRepository,
+        private readonly ConfigFileStorageInterface $configStorage
     ) {
         parent::__construct();
     }
@@ -52,7 +67,7 @@ class RestartCommand extends Command
             )
             ->addOption('at', null, InputOption::VALUE_OPTIONAL, 'Start time (ISO 8601 format)')
             ->addOption('no-gap', null, InputOption::VALUE_NONE, 'Start immediately after previous frame ends')
-            ->addOption('stop', null, InputOption::VALUE_NONE, 'Stop current frame before restarting')
+            ->addOption('stop', null, InputOption::VALUE_NONE, 'Stop the running frame when the restarted one starts')
             ->addOption('no-stop', null, InputOption::VALUE_NONE, 'Do not stop current frame before restarting');
     }
 
@@ -61,74 +76,27 @@ class RestartCommand extends Command
         $io = new SymfonyStyle($input, $output);
 
         try {
-            // Check if --frame option is provided
-            $frameOption = $input->getOption('frame');
-            $frameIdentifier = null;
-            $frame = null;
+            // Check this before prompting for a frame
+            $runningFrame = $this->frameRepository->getCurrent();
+            $shouldStop = $input->getOption('stop') === true;
+            if ($runningFrame !== null && !$shouldStop) {
+                throw FrameAlreadyStartedException::with($runningFrame);
+            }
 
-            // Check if --frame option was provided (even without a value)
-            if ($input->hasParameterOption('--frame') || $input->hasParameterOption('-f')) {
-                // --frame option was provided
-                if ($frameOption === null || $frameOption === '') {
-                    // --frame without value: check if frame is already started before prompting
-                    $shouldStop = $input->getOption('stop');
-                    $shouldNotStop = $input->getOption('no-stop');
-
-                    if ($this->track->isStarted()) {
-                        if ($shouldStop) {
-                            $this->track->stop();
-                        } elseif (!$shouldNotStop) {
-                            // Default behavior: show error if frame is already started
-                            $currentFrame = $this->frameRepository->getCurrent();
-                            if ($currentFrame !== null) {
-                                $startTimeLocal = $this->timezoneFormatter->toLocal($currentFrame->startTime);
-                                $message = sprintf(
-                                    'A frame is already started. Stop or cancel the current frame before ' .
-                                    'starting a new one. Current frame: UUID=%s, Start=%s, Activity=%s, Role=%s',
-                                    $currentFrame->uuid,
-                                    $startTimeLocal->toIso8601String(),
-                                    $currentFrame->activity->name,
-                                    $currentFrame->isIndividual
-                                        ? 'Individual'
-                                        : ($currentFrame->role !== null ? $currentFrame->role->name : 'No role')
-                                );
-                                $io->writeln("<fg=red>{$message}</fg=red>");
-                                return Command::FAILURE;
-                            }
-                        }
-                    }
-
-                    // --frame without value: show interactive list from today
-                    $frame = $this->selectFrameFromToday($io, $input);
-                    if ($frame === null) {
-                        return Command::FAILURE;
-                    }
-                } else {
-                    // --frame with value: use the provided UUID
-                    $frameIdentifier = $frameOption;
-                    $frame = $this->resolveFrame($frameIdentifier);
+            // --frame without a value shows an interactive list, otherwise the option wins over the argument
+            $hasFrameOption = $input->hasParameterOption('--frame') || $input->hasParameterOption('-f');
+            $frameIdentifier = $hasFrameOption ? $input->getOption('frame') : $input->getArgument('frame');
+            if ($frameIdentifier === null || $frameIdentifier === '') {
+                $frame = $this->selectFrameFromToday($io, $input);
+                if ($frame === null) {
+                    return Command::FAILURE;
                 }
             } else {
-                // No --frame option, use argument (backward compatibility)
-                $frameIdentifier = $input->getArgument('frame');
                 $frame = $this->resolveFrame($frameIdentifier);
-            }
-
-            if ($frame === null) {
-                $displayIdentifier = $frameIdentifier ?? 'unknown';
-                $io->writeln("<fg=red>Frame '{$displayIdentifier}' not found</fg=red>");
-                return Command::FAILURE;
-            }
-
-            // Handle stop option (for cases where frame was already resolved)
-            $shouldStop = $input->getOption('stop');
-            $shouldNotStop = $input->getOption('no-stop');
-
-            if ($shouldStop && $this->track->isStarted()) {
-                $this->track->stop();
-            } elseif ($shouldNotStop !== true && $this->track->isStarted()) {
-                // Default behavior: don't stop, but check if we can start
-                // The track service will throw FrameAlreadyStartedException if needed
+                if ($frame === null) {
+                    $io->writeln('<fg=red>Frame \'' . PlainText::format($frameIdentifier) . '\' not found</fg=red>');
+                    return Command::FAILURE;
+                }
             }
 
             $startAt = null;
@@ -150,70 +118,47 @@ class RestartCommand extends Command
                 $startAt,
                 $gap,
                 $frame->isIndividual,
-                $frame->role
+                $this->getRoleForRestart($frame, $activity, $input, $io),
+                $shouldStop
             );
+
+            $stoppedFrame = $runningFrame !== null ? $this->frameRepository->get($runningFrame->uuid) : null;
+            if ($stoppedFrame !== null) {
+                $this->writeStoppedFrame($io, $stoppedFrame);
+            }
 
             $io->writeln('<info>Frame restarted successfully</info>');
             $io->writeln("<info>UUID: {$restartedFrame->uuid}</info>");
-            $io->writeln("<info>Activity: {$restartedFrame->activity->name}</info>");
-            $io->writeln("<info>Description: {$restartedFrame->description}</info>");
+            $io->writeln('<info>Activity: ' . PlainText::format($restartedFrame->activity->name) . '</info>');
+            $io->writeln('<info>Description: ' . PlainText::format($restartedFrame->description) . '</info>');
 
             return Command::SUCCESS;
-        } catch (FrameAlreadyStartedException $e) {
-            $io->writeln("<fg=red>{$e->getMessage()}</fg=red>");
-            return Command::FAILURE;
-        } catch (InvalidTimeException $e) {
-            $io->writeln("<fg=red>{$e->getMessage()}</fg=red>");
-            return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->writeln('<fg=red>An error occurred: ' . $e->getMessage() . '</fg=red>');
+            $this->writeException($io, $e);
             return Command::FAILURE;
         }
     }
 
     /**
-     * Resolve a frame by UUID or negative index.
-     *
-     * @param string $identifier Frame UUID or negative index (-1, -2, etc.)
-     * @return FrameInterface|null
+     * Use the role of the frame, unless the user no longer has it.
      */
-    private function resolveFrame(string $identifier): ?FrameInterface
-    {
-        // Check if it's a negative index
-        if (preg_match('/^-?\d+$/', $identifier)) {
-            $index = (int) $identifier;
-            $allFrames = $this->frameRepository->all();
-
-            // Filter out active frames and sort by start time descending
-            $completedFrames = array_filter(
-                $allFrames,
-                static fn($frame) => $frame->stopTime !== null
-            );
-
-            // Sort by start time, descending (most recent first)
-            usort($completedFrames, static function ($a, $b) {
-                return $b->startTime->timestamp <=> $a->startTime->timestamp;
-            });
-
-            // Convert negative index to positive array index
-            if ($index < 0) {
-                $arrayIndex = abs($index) - 1;
-            } else {
-                $arrayIndex = $index - 1;
-            }
-
-            if ($arrayIndex >= 0 && $arrayIndex < count($completedFrames)) {
-                // array_values needed to reindex after array_filter preserves keys
-                // @phpstan-ignore-next-line arrayValues.list
-                $completedFramesArray = array_values($completedFrames);
-                return $completedFramesArray[$arrayIndex];
-            }
-
+    private function getRoleForRestart(
+        FrameInterface $frame,
+        ActivityInterface $activity,
+        InputInterface $input,
+        SymfonyStyle $io
+    ): ?RoleInterface {
+        if ($frame->roleId === null) {
             return null;
         }
 
-        // Try as UUID
-        return $this->frameRepository->get($identifier);
+        $role = $this->userRepository->getCurrentUserRoleById($frame->roleId);
+        if ($role === null) {
+            $io->writeln('<comment>You no longer have the role of this frame.</comment>');
+            $role = $this->resolveDefaultRole($input, $io, $activity);
+        }
+
+        return $role;
     }
 
     /**
@@ -264,10 +209,7 @@ class RestartCommand extends Command
                 $stopLocal?->format('H:i') ?? '--:--'
             );
 
-            $duration = $frame->getDuration();
-            $durationFormatted = $duration !== null
-                ? $this->formatDuration($duration)
-                : 'N/A';
+            $durationFormatted = FrameFormatter::getDurationFormatted($frame) ?? 'N/A';
 
             $activityDisplay = $frame->activity->alias ?? $frame->activity->name;
             $description = $frame->description !== '' ? $frame->description : '(no description)';
@@ -281,6 +223,7 @@ class RestartCommand extends Command
                 $description
             );
 
+            $displayName = PlainText::format($displayName);
             $frameOptions[] = $displayName;
             $frameMap[$displayName] = $frame;
         }
@@ -295,24 +238,24 @@ class RestartCommand extends Command
             $selectedOption = $io->askQuestion($question);
             return $frameMap[$selectedOption] ?? null;
         } catch (\Exception $e) {
-            $io->error('Failed to read input: ' . $e->getMessage());
+            $io->error('Failed to read input: ' . PlainText::format($e->getMessage()));
             return null;
         }
     }
 
-    /**
-     * Format duration in HH:MM:SS format.
-     *
-     * @param int $seconds
-     * @return string
-     */
-    private function formatDuration(int $seconds): string
+    protected function getFrameRepository(): FrameRepositoryInterface
     {
-        $hours = floor($seconds / 3600);
-        $minutes = floor(($seconds % 3600) / 60);
-        $secs = $seconds % 60;
+        return $this->frameRepository;
+    }
 
-        return sprintf('%02d:%02d:%02d', $hours, $minutes, $secs);
+    protected function getUserRepository(): UserRepositoryInterface
+    {
+        return $this->userRepository;
+    }
+
+    protected function getConfigStorage(): ConfigFileStorageInterface
+    {
+        return $this->configStorage;
     }
 
     public function complete(CompletionInput $input, CompletionSuggestions $suggestions): void

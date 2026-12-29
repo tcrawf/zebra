@@ -18,6 +18,7 @@ use Tcrawf\Zebra\Frame\Frame;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Role\Role;
+use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\User;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
@@ -58,7 +59,8 @@ class EditCommandTest extends TestCase
             $this->activityRepository,
             $this->userRepository,
             $this->autocompletion,
-            $this->projectRepository
+            $this->projectRepository,
+            $this->createStub(LocalTimesheetRepositoryInterface::class)
         );
 
         $this->commandTester = $this->setupCommandTester($this->command);
@@ -243,7 +245,6 @@ class EditCommandTest extends TestCase
             ->willReturn(null);
 
         $this->userRepository
-            ->expects($this->once())
             ->method('getCurrentUser')
             ->willReturn($this->user);
 
@@ -265,7 +266,6 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         $this->activityRepository
-            ->expects($this->once())
             ->method('get')
             ->with(EntityKey::zebra(1))
             ->willReturn($this->activity);
@@ -280,8 +280,7 @@ class EditCommandTest extends TestCase
             }));
 
         try {
-            // Mock STDIN for pause
-            $this->mockStdin("\n");
+            $this->commandTester->setInputs(['yes']);
 
             $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
             $statusCode = $this->commandTester->getStatusCode();
@@ -328,10 +327,9 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         try {
-            // Mock STDIN for pause
-            $this->mockStdin("\n");
+            $this->commandTester->setInputs(['yes']);
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
 
             // Clean up state file before checking results
             $stateFile = $testEditor . '.state';
@@ -400,10 +398,9 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         try {
-            // Mock STDIN for pause
-            $this->mockStdin("\n");
+            $this->commandTester->setInputs(['yes']);
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
 
             // Clean up state file before checking results
             $stateFile = $testEditor . '.state';
@@ -488,10 +485,9 @@ class EditCommandTest extends TestCase
             ->willReturn(null);
 
         try {
-            // Mock STDIN for pause
-            $this->mockStdin("\n");
+            $this->commandTester->setInputs(['yes']);
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
             $this->assertEquals(0, $this->commandTester->getStatusCode());
             $this->assertStringContainsString(
                 'Error while parsing inputted values',
@@ -542,10 +538,9 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         try {
-            // Mock STDIN for pause
-            $this->mockStdin("\n");
+            $this->commandTester->setInputs(['yes']);
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
             $this->assertEquals(0, $this->commandTester->getStatusCode());
             $this->assertStringContainsString(
                 'Error while parsing inputted values',
@@ -595,10 +590,9 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         try {
-            // Mock STDIN for pause
-            $this->mockStdin("\n");
+            $this->commandTester->setInputs(['yes']);
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
             $this->assertEquals(0, $this->commandTester->getStatusCode());
             $this->assertStringContainsString(
                 'Error while parsing inputted values',
@@ -635,7 +629,6 @@ class EditCommandTest extends TestCase
             ->willReturn(null);
 
         $this->userRepository
-            ->expects($this->once())
             ->method('getCurrentUser')
             ->willReturn($this->user);
 
@@ -658,7 +651,6 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         $this->activityRepository
-            ->expects($this->once())
             ->method('get')
             ->with(EntityKey::zebra(1))
             ->willReturn($this->activity);
@@ -673,10 +665,9 @@ class EditCommandTest extends TestCase
             }));
 
         try {
-            // Mock STDIN for pause
-            $this->mockStdin("\n");
+            $this->commandTester->setInputs(['yes']);
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
 
             // Clean up state file before checking results
             $stateFile = $testEditor . '.state';
@@ -733,12 +724,10 @@ class EditCommandTest extends TestCase
         );
 
         $this->frameRepository
-            ->expects($this->once())
             ->method('getCurrent')
             ->willReturn($currentFrame);
 
         $this->userRepository
-            ->expects($this->once())
             ->method('getCurrentUser')
             ->willReturn($this->user);
 
@@ -760,7 +749,6 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         $this->activityRepository
-            ->expects($this->once())
             ->method('get')
             ->with(EntityKey::zebra(1))
             ->willReturn($this->activity);
@@ -801,12 +789,10 @@ class EditCommandTest extends TestCase
         );
 
         $this->frameRepository
-            ->expects($this->once())
             ->method('getCurrent')
             ->willReturn($currentFrame);
 
         $this->userRepository
-            ->expects($this->once())
             ->method('getCurrentUser')
             ->willReturn($this->user);
 
@@ -829,7 +815,6 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         $this->activityRepository
-            ->expects($this->once())
             ->method('get')
             ->with(EntityKey::zebra(1))
             ->willReturn($this->activity);
@@ -887,7 +872,6 @@ class EditCommandTest extends TestCase
             ->willReturn(null);
 
         $this->userRepository
-            ->expects($this->once())
             ->method('getCurrentUser')
             ->willReturn($this->user);
 
@@ -982,10 +966,9 @@ class EditCommandTest extends TestCase
         // get() should not be called (only called for numeric IDs or valid UUIDs)
 
         try {
-            // Mock STDIN for pause
-            $this->mockStdin("\n");
+            $this->commandTester->setInputs(['yes']);
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
 
             // Clean up state file before checking results
             $stateFile = $testEditor . '.state';
@@ -1495,7 +1478,6 @@ class EditCommandTest extends TestCase
         );
 
         $this->frameRepository
-            ->expects($this->once())
             ->method('getCurrent')
             ->willReturn($currentFrame);
 
@@ -1516,19 +1498,6 @@ class EditCommandTest extends TestCase
 
         $this->assertEquals(0, $this->commandTester->getStatusCode());
         $this->assertStringContainsString('Frame updated successfully', $this->commandTester->getDisplay());
-    }
-
-    /**
-     * Mock STDIN input for pauseForUser() method.
-     *
-     * @param string $input Input to provide
-     * @return void
-     */
-    private function mockStdin(string $input): void
-    {
-        // Note: This is a simplified approach. In a real scenario, you might need
-        // to use a more sophisticated mocking approach or refactor to inject input handler.
-        // For now, we'll rely on the test editor script approach which doesn't require STDIN.
     }
 
     public function testCompletedFrameCannotLoseItsStopTime(): void

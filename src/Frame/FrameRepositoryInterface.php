@@ -84,6 +84,15 @@ interface FrameRepositoryInterface
     ): array;
 
     /**
+     * Find a completed or running frame that covers part of the same time as the given frame.
+     * Frames that only touch each other do not overlap. A running frame lasts until now.
+     *
+     * @param FrameInterface $frame The frame to compare, stored or not
+     * @return FrameInterface|null
+     */
+    public function findOverlapping(FrameInterface $frame): ?FrameInterface;
+
+    /**
      * Save the current (active) frame.
      * Only one current frame can exist at a time. If a current frame already exists, it must have the same UUID.
      * The frame must be active (no stop time) and its start datetime must not be later than the current time.
@@ -139,6 +148,7 @@ interface FrameRepositoryInterface
     /**
      * Get the last used role for a given activity.
      * Returns the role from the most recent completed frame (not active) for the activity.
+     * Skips roles that the user no longer has.
      *
      * @param ActivityInterface $activity The activity to find the last used role for
      * @return RoleInterface|null The last used role, or null if no frames exist for the activity

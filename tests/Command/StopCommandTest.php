@@ -15,6 +15,7 @@ use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\Exception\InvalidTimeException;
 use Tcrawf\Zebra\Exception\NoFrameStartedException;
 use Tcrawf\Zebra\Frame\Frame;
+use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Track\TrackInterface;
 use Tcrawf\Zebra\Uuid\Uuid;
@@ -31,7 +32,7 @@ class StopCommandTest extends TestCase
     {
         $this->track = $this->createMock(TrackInterface::class);
 
-        $this->command = new StopCommand($this->track);
+        $this->command = new StopCommand($this->track, $this->createStub(FrameRepositoryInterface::class));
 
         $application = new Application();
         $application->add($this->command);

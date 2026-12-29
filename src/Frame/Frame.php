@@ -13,6 +13,7 @@ use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
+use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
@@ -103,6 +104,12 @@ class Frame implements FrameInterface
             $this->roleCache = $loadedRole;
             return $loadedRole;
         }
+    }
+
+    // The user no longer has the role. The placeholder keeps the ID, so that the frame stays usable
+    // and its role is not lost when it is saved again.
+    if ($this->roleCache === null && $this->userRepository !== null) {
+        $this->roleCache = new Role($this->roleId, null, "Former role (ID: {$this->roleId})");
     }
 
     if ($this->roleCache === null) {

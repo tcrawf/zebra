@@ -15,22 +15,24 @@ use Symfony\Component\Console\Completion\CompletionSuggestions;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Command\Autocompletion\ActivityOrProjectAutocompletion;
-use Tcrawf\Zebra\Command\Trait\ActivityResolutionTrait;
-use Tcrawf\Zebra\Command\Trait\ArgumentParsingTrait;
+use Tcrawf\Zebra\Command\PlainText;
+use Tcrawf\Zebra\Command\Trait\ErrorOutputTrait;
 use Tcrawf\Zebra\Command\Trait\RoleResolutionTrait;
+use Tcrawf\Zebra\Command\Trait\TrackingInputTrait;
 use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
-use Tcrawf\Zebra\Exception\InvalidTimeException;
+use Tcrawf\Zebra\Exception\FrameOverlapException;
+use Tcrawf\Zebra\Frame\FrameFormatter;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
-use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
+use Tcrawf\Zebra\Project\ProjectStatus;
 use Tcrawf\Zebra\Track\TrackInterface;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 
 class AddCommand extends Command
 {
-    use ArgumentParsingTrait;
-    use ActivityResolutionTrait;
+    use TrackingInputTrait;
     use RoleResolutionTrait;
+    use ErrorOutputTrait;
 
     public function __construct(
         private readonly TrackInterface $track,
@@ -69,110 +71,68 @@ class AddCommand extends Command
                 InputOption::VALUE_NONE,
                 'Mark frame as individual action (does not require a role)'
             )
-            ->addOption('activity', 'a', InputOption::VALUE_REQUIRED, 'Activity alias or ID');
+            ->addOption('activity', 'a', InputOption::VALUE_REQUIRED, 'Activity alias or ID')
+            ->addOption('force', null, InputOption::VALUE_NONE, 'Add the frame even if it overlaps with another frame');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $io = new SymfonyStyle($input, $output);
 
-        // Parse arguments to handle +description syntax
-        $parsed = $this->parseActivityArguments($input);
-        $activityIdentifier = $parsed['activity'];
-        $descriptionFromPlus = $parsed['description'];
+        try {
+            ['activity' => $activity, 'description' => $description] = $this->resolveActivityAndDescription(
+                $input,
+                $io
+            );
 
-        // Use description from + syntax if provided, otherwise use option
-        $description = $descriptionFromPlus ?? $input->getOption('description');
-
-        // Fall back to --activity option if positional argument was not provided
-        if ($activityIdentifier === null) {
-            $activityOption = $input->getOption('activity');
-            if ($activityOption !== null) {
-                $activityIdentifier = $activityOption;
-            }
-        }
-
-        // If no activity found, try to find last activity for issue keys in description
-        $activity = null;
-        if ($activityIdentifier === null) {
-            $issueKeys = IssueKeyExtractor::extract($description ?? '');
-            if (!empty($issueKeys)) {
-                $activity = $this->frameRepository->getLastActivityForIssueKeys($issueKeys);
-                if ($activity !== null) {
-                    // Found last activity for these issue keys, use it automatically
-                    // No need to resolve further
-                }
-            }
-
-            // If still no activity found, show search/menu
-            if ($activity === null) {
-                // Prompt user to search for activity (only in interactive mode)
-                if ($input->isInteractive()) {
-                    $searchTerm = $io->ask('No activity specified. Search for activity', '');
-                    if (empty($searchTerm)) {
-                        $io->writeln('<fg=red>Activity is required</fg=red>');
-                        return Command::FAILURE;
-                    }
-                    $activityIdentifier = $searchTerm;
-                } else {
-                    $io->writeln('<fg=red>Activity is required</fg=red>');
-                    return Command::FAILURE;
-                }
-            }
-        }
-
-        // Resolve activity if we don't have one yet (either from identifier or from last activity lookup)
-        if ($activity === null) {
-            $activity = $this->resolveActivity($activityIdentifier, $io);
-            if ($activity === null) {
-                $io->writeln("<fg=red>Activity '{$activityIdentifier}' not found</fg=red>");
+            $fromStr = $input->getOption('from');
+            $toStr = $input->getOption('to');
+            if ($fromStr === null || $toStr === null) {
+                $io->writeln('<fg=red>Both --from and --to options are required</fg=red>');
                 return Command::FAILURE;
             }
-        }
 
-        $fromStr = $input->getOption('from');
-        $toStr = $input->getOption('to');
-
-        if ($fromStr === null || $toStr === null) {
-            $io->writeln('<fg=red>Both --from and --to options are required</fg=red>');
-            return Command::FAILURE;
-        }
-
-        try {
             $from = Carbon::parse($fromStr);
             $to = Carbon::parse($toStr);
             $isIndividual = $input->getOption('individual') === true;
 
             $role = $isIndividual ? null : $this->resolveRole($input, $io, $activity);
 
-            // Assert ActivityInterface is Activity for Track methods
-            if (!($activity instanceof \Tcrawf\Zebra\Activity\Activity)) {
-                throw new \RuntimeException('Activity must be an instance of Activity');
-            }
-
-            $frame = $this->track->add($activity, $from, $to, $description, $isIndividual, $role);
-
-            $duration = $frame->getDuration();
-            $durationFormatted = $duration !== null
-                ? sprintf('%02d:%02d:%02d', floor($duration / 3600), floor(($duration % 3600) / 60), $duration % 60)
-                : 'N/A';
+            $frame = $this->track->add(
+                $activity,
+                $from,
+                $to,
+                $description,
+                $isIndividual,
+                $role,
+                $input->getOption('force') === true
+            );
 
             $io->writeln('<info>Frame added successfully</info>');
             $io->writeln("<info>UUID: {$frame->uuid}</info>");
-            $io->writeln("<info>Activity: {$frame->activity->name}</info>");
+            $io->writeln('<info>Activity: ' . PlainText::format($frame->activity->name) . '</info>');
             if ($frame->isIndividual) {
                 $io->writeln("<info>Type: Individual</info>");
             } else {
-                $io->writeln("<info>Role: {$frame->role->name}</info>");
+                $io->writeln('<info>Role: ' . PlainText::format($frame->role->name) . '</info>');
             }
-            $io->writeln("<info>Duration: {$durationFormatted}</info>");
+            $io->writeln('<info>Duration: ' . (FrameFormatter::getDurationFormatted($frame) ?? 'N/A') . '</info>');
+
+            $project = $this->projectRepository->get($activity->projectEntityKey);
+            if ($project !== null && $project->status !== ProjectStatus::Active->value) {
+                $io->writeln(sprintf(
+                    '<comment>Note: the project "%s" is not active.</comment>',
+                    PlainText::format($project->name)
+                ));
+            }
 
             return Command::SUCCESS;
-        } catch (InvalidTimeException $e) {
-            $io->writeln("<fg=red>{$e->getMessage()}</fg=red>");
+        } catch (FrameOverlapException $e) {
+            $this->writeException($io, $e);
+            $io->writeln('Nothing was added. Correct the times, or use --force to add the frame anyway.');
             return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->writeln('<fg=red>An error occurred: ' . $e->getMessage() . '</fg=red>');
+            $this->writeException($io, $e);
             return Command::FAILURE;
         }
     }

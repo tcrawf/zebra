@@ -6,6 +6,7 @@ namespace Tcrawf\Zebra\Command\Autocompletion;
 
 use Symfony\Component\Console\Completion\CompletionInput;
 use Symfony\Component\Console\Completion\CompletionSuggestions;
+use Tcrawf\Zebra\Command\PlainText;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 
@@ -41,7 +42,7 @@ class LocalProjectAutocompletion
 
             // Suggest project name if it matches
             if (str_starts_with(strtolower($projectName), $incompleteLower)) {
-                $suggestions->suggestValue($projectName);
+                $suggestions->suggestValue(PlainText::format($projectName));
             }
 
             // Suggest UUID if it matches (case-insensitive for hex)

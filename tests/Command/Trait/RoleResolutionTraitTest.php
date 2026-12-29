@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Tests\Command\Trait;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -13,6 +14,7 @@ use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Trait\RoleResolutionTrait;
 use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
+use Tcrawf\Zebra\Exception\AmbiguousInputException;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Role\RoleInterface;
@@ -68,6 +70,45 @@ class RoleResolutionTraitTest extends TestCase
         $this->assertSame($this->designer, $this->resolve('Pilot', answers: "Designer\n"));
     }
 
+    #[DataProvider('roleQuestionProvider')]
+    public function testRolesAreListedInsteadOfAskedWithoutInteraction(string|null $option): void
+    {
+        $this->expectException(AmbiguousInputException::class);
+        $this->expectExceptionMessage('--role: 1 (Developer), 2 (Designer)');
+
+        $this->resolve($option, interactive: false);
+    }
+
+    public function testInputThatEndsBeforeTheAnswerListsTheRoles(): void
+    {
+        $this->expectException(AmbiguousInputException::class);
+        $this->expectExceptionMessage('--role: 1 (Developer), 2 (Designer)');
+
+        $this->resolve('De');
+    }
+
+    /**
+     * @return array<string, array{string|null}>
+     */
+    public static function roleQuestionProvider(): array
+    {
+        return ['no default role' => [null], 'ambiguous name' => ['De'], 'unknown name' => ['Pilot']];
+    }
+
+    public function testExactNameWinsOverPartialMatch(): void
+    {
+        $this->designer = TestEntityFactory::createRole(2, name: 'Senior Developer');
+
+        $this->assertSame($this->developer, $this->resolve('developer', interactive: false));
+    }
+
+    public function testRolesWithTheSameNameCanBeChosen(): void
+    {
+        $this->designer = TestEntityFactory::createRole(2, name: 'Developer');
+
+        $this->assertSame($this->designer, $this->resolve('Dev', answers: "1\n"));
+    }
+
     public function testUnknownIdFails(): void
     {
         $this->expectException(RuntimeException::class);
@@ -90,7 +131,8 @@ class RoleResolutionTraitTest extends TestCase
         Role|null $default = null,
         string $answers = '',
         int|null $savedRoleId = null,
-        bool $hasUser = true
+        bool $hasUser = true,
+        bool $interactive = true
     ): RoleInterface {
         $users = $this->createStub(UserRepositoryInterface::class);
         $users->method('getCurrentUser')->willReturn(
@@ -141,6 +183,7 @@ class RoleResolutionTraitTest extends TestCase
         fwrite($stream, $answers);
         rewind($stream);
         $input->setStream($stream);
+        $input->setInteractive($interactive);
 
         return $resolver->resolveRole(
             $input,
