@@ -15,13 +15,17 @@ use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Command\Autocompletion\LocalProjectAutocompletion;
+use Tcrawf\Zebra\Command\Trait\UnreadableFramesTrait;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Project\ProjectInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
+use Tcrawf\Zebra\Project\ProjectResolver;
 
 class DeleteProjectCommand extends Command
 {
+    use UnreadableFramesTrait;
+
     public function __construct(
         private readonly ProjectRepositoryInterface $projectRepository,
         private readonly ActivityRepositoryInterface $activityRepository,
@@ -54,7 +58,10 @@ class DeleteProjectCommand extends Command
         $project = $this->resolveProject($projectIdentifier, $io);
 
         if ($project === null) {
-            $io->error("Project '{$projectIdentifier}' not found or is not a local project.");
+            $io->error(sprintf(
+                "Project '%s' not found or is not a local project.",
+                PlainText::removeControlSequences($projectIdentifier)
+            ));
             return Command::FAILURE;
         }
 
@@ -64,19 +71,21 @@ class DeleteProjectCommand extends Command
         // Check if project has activities
         if (!$cascade && $this->projectRepository->hasActivities($project->entityKey)) {
             $activities = $this->projectRepository->getActivities($project->entityKey);
-            $io->error(
-                "Cannot delete project '{$project->name}': project has " . count($activities) . ' activity(ies).'
-            );
+            $io->error(sprintf(
+                "Cannot delete project '%s': project has %d activity(ies).",
+                PlainText::removeControlSequences($project->name),
+                count($activities)
+            ));
             $io->writeln('');
             $io->writeln('Activities preventing deletion:');
             foreach ($activities as $activity) {
                 $activityInfo = sprintf(
                     '  - %s (%s)',
-                    $activity->name,
+                    PlainText::format($activity->name),
                     $activity->entityKey->toString()
                 );
                 if ($activity->alias !== null) {
-                    $activityInfo .= " [alias: {$activity->alias}]";
+                    $activityInfo .= sprintf(' [alias: %s]', PlainText::format($activity->alias));
                 }
                 $io->writeln($activityInfo);
             }
@@ -85,11 +94,22 @@ class DeleteProjectCommand extends Command
             return Command::FAILURE;
         }
 
+        if ($cascade) {
+            // Load the frames now, so that a warning about unreadable frames comes before the confirmation
+            $this->frameRepository->all();
+        }
+        $this->warnAboutUnreadableFrames($this->frameRepository, $output);
+
         // Prompt for confirmation unless --force is set
         if (!$force) {
+            if (!$input->isInteractive()) {
+                $io->error('Project was not deleted. Use --force to delete it without confirmation.');
+                return Command::FAILURE;
+            }
+
             $confirmationMessage = sprintf(
                 'Are you sure you want to delete project "%s" (%s)?',
-                $project->name,
+                PlainText::format($project->name),
                 $project->entityKey->toString()
             );
             if ($cascade) {
@@ -130,19 +150,21 @@ class DeleteProjectCommand extends Command
                     }
                 );
 
-                $io->success("Project '{$project->name}' deleted successfully.");
+                $io->success(sprintf(
+                    "Project '%s' deleted successfully.",
+                    PlainText::removeControlSequences($project->name)
+                ));
                 if (!empty($deletedActivities)) {
                     $io->writeln('');
                     $io->writeln('Deleted activities:');
                     foreach ($deletedActivities as $deletedActivity) {
                         $activityInfo = sprintf(
                             '  - %s (%s)',
-                            $deletedActivity->name,
+                            PlainText::format($deletedActivity->name),
                             $deletedActivity->entityKey->toString()
                         );
                         if ($deletedActivity->alias !== null) {
-                            $alias = $deletedActivity->alias;
-                            $activityInfo .= " [alias: {$alias}]";
+                            $activityInfo .= sprintf(' [alias: %s]', PlainText::format($deletedActivity->alias));
                         }
                         $io->writeln($activityInfo);
                     }
@@ -166,15 +188,18 @@ class DeleteProjectCommand extends Command
                 }
             } else {
                 $this->projectRepository->delete($project->entityKey);
-                $io->success("Project '{$project->name}' deleted successfully.");
+                $io->success(sprintf(
+                    "Project '%s' deleted successfully.",
+                    PlainText::removeControlSequences($project->name)
+                ));
             }
 
             return Command::SUCCESS;
         } catch (InvalidArgumentException $e) {
-            $io->error($e->getMessage());
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }
@@ -220,20 +245,26 @@ class DeleteProjectCommand extends Command
 
         // If exact match found, return it
         foreach ($localProjects as $project) {
-            if (strcasecmp(trim($project->name), trim($identifier)) === 0) {
+            if (ProjectResolver::isSameName($project->name, $identifier)) {
                 return $project;
             }
         }
 
-        // If multiple matches, return the first one (they're already sorted)
         if (count($localProjects) === 1) {
             return reset($localProjects);
         }
 
         // Multiple matches - show error with suggestions
-        $io->error("Multiple local projects found matching '{$identifier}':");
+        $io->error(sprintf(
+            "Multiple local projects found matching '%s':",
+            PlainText::removeControlSequences($identifier)
+        ));
         foreach ($localProjects as $project) {
-            $io->writeln(sprintf('  - %s (%s)', $project->name, $project->entityKey->toString()));
+            $io->writeln(sprintf(
+                '  - %s (%s)',
+                PlainText::format($project->name),
+                $project->entityKey->toString()
+            ));
         }
         $io->writeln('Please specify the exact project name or UUID.');
 
