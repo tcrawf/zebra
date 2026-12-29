@@ -4,502 +4,106 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Tests\Command;
 
-use Carbon\Carbon;
-use PHPUnit\Framework\TestCase;
-use PHPUnit\Framework\MockObject\MockObject;
-use Symfony\Component\Console\Application;
-use Symfony\Component\Console\Tester\CommandTester;
-use Tcrawf\Zebra\Activity\Activity;
-use Tcrawf\Zebra\Command\TimesheetPullCommand;
-use Tcrawf\Zebra\EntityKey\EntityKey;
-use Tcrawf\Zebra\Role\Role;
-use Tcrawf\Zebra\Command\Autocompletion\TimesheetAutocompletion;
-use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
-use Tcrawf\Zebra\Timesheet\TimesheetFactory;
-use Tcrawf\Zebra\Timesheet\TimesheetSyncServiceInterface;
-use Tcrawf\Zebra\Timesheet\ZebraTimesheetRepositoryInterface;
+use Symfony\Component\Console\Command\Command;
+use Tcrawf\Zebra\Tests\Helper\TimesheetSyncTestCase;
 
-class TimesheetPullCommandTest extends TestCase
+class TimesheetPullCommandTest extends TimesheetSyncTestCase
 {
-    private LocalTimesheetRepositoryInterface&MockObject $localRepository;
-    private ZebraTimesheetRepositoryInterface&MockObject $zebraRepository;
-    private TimesheetSyncServiceInterface&MockObject $syncService;
-    private TimesheetAutocompletion&MockObject $timesheetAutocompletion;
-    private TimesheetPullCommand $command;
-    private CommandTester $commandTester;
-    private Activity $activity;
-    private Role $role;
-
-    protected function setUp(): void
-    {
-        $this->localRepository = $this->createMock(LocalTimesheetRepositoryInterface::class);
-        $this->zebraRepository = $this->createMock(ZebraTimesheetRepositoryInterface::class);
-        $this->syncService = $this->createMock(TimesheetSyncServiceInterface::class);
-        $this->timesheetAutocompletion = $this->createMock(TimesheetAutocompletion::class);
-
-        $this->command = new TimesheetPullCommand(
-            $this->localRepository,
-            $this->zebraRepository,
-            $this->syncService,
-            $this->timesheetAutocompletion
-        );
-
-        $application = new Application();
-        $application->add($this->command);
-        $this->commandTester = new CommandTester($this->command);
-
-        $this->activity = new Activity(
-            EntityKey::zebra(123),
-            'Test Activity',
-            'Activity Description',
-            EntityKey::zebra(100),
-            'activity-123'
-        );
-        $this->role = new Role(1, null, 'Developer', 'Developer', 'employee', 'active');
-    }
-
     public function testPullWithNoTimesheets(): void
     {
-        $this->zebraRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->with(
-                $this->callback(function ($date) {
-                    return $date instanceof Carbon && $date->isToday();
-                }),
-                $this->callback(function ($date) {
-                    return $date instanceof Carbon && $date->isToday();
-                })
-            )
-            ->willReturn([]);
+        $this->api->setEntry(555, ['date' => '2026-03-09']);
+        $output = $this->pull([], []);
 
-        $this->commandTester->execute([]);
-
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
-        $this->assertStringContainsString('No remote timesheets found', $this->commandTester->getDisplay());
-    }
-
-    public function testPullWithLocalNewerWarning(): void
-    {
-        $date = Carbon::today();
-        $localTimesheet = TimesheetFactory::create(
-            $this->activity,
-            'Local description',
-            null,
-            2.5,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()
-        );
-
-        $remoteTimesheet = TimesheetFactory::create(
-            $this->activity,
-            'Remote description',
-            null,
-            3.0,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()->subHour()
-        );
-
-        $pulledTimesheet = TimesheetFactory::create(
-            $this->activity,
-            'Remote description',
-            null,
-            3.0,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()->subHour()
-        );
-
-        $this->zebraRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->with(
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                }),
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                })
-            )
-            ->willReturn([$remoteTimesheet]);
-
-        $this->localRepository
-            ->expects($this->exactly(2))
-            ->method('getByZebraId')
-            ->with(12345)
-            ->willReturn($localTimesheet);
-
-        $this->syncService
-            ->expects($this->once())
-            ->method('pullFromZebra')
-            ->with(
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                }),
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                })
-            )
-            ->willReturn([$pulledTimesheet]);
-
-        $this->commandTester->setInputs(['Confirm each']);
-        $this->commandTester->execute([]);
-
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
-        $output = $this->commandTester->getDisplay();
-        // Normalize whitespace for comparison
-        $normalizedOutput = preg_replace('/\s+/', ' ', $output);
-        $this->assertStringContainsString('Timesheets to be pulled', $normalizedOutput);
-        $this->assertStringContainsString('Local timesheet', $normalizedOutput);
-        $this->assertStringContainsString('was modified after remote version', $normalizedOutput);
-        $this->assertStringContainsString('Pulled 1 timesheet(s)', $normalizedOutput);
-    }
-
-    public function testPullWithForceFlagSuppressesWarning(): void
-    {
-        $date = Carbon::today();
-        $localTimesheet = TimesheetFactory::create(
-            $this->activity,
-            'Local description',
-            null,
-            2.5,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()
-        );
-
-        $remoteTimesheet = TimesheetFactory::create(
-            $this->activity,
-            'Remote description',
-            null,
-            3.0,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()->subHour()
-        );
-
-        $pulledTimesheet = TimesheetFactory::create(
-            $this->activity,
-            'Remote description',
-            null,
-            3.0,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()->subHour()
-        );
-
-        $this->zebraRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->with(
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                }),
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                })
-            )
-            ->willReturn([$remoteTimesheet]);
-
-        $this->localRepository
-            ->expects($this->once())
-            ->method('getByZebraId')
-            ->with(12345)
-            ->willReturn($localTimesheet);
-
-        $this->syncService
-            ->expects($this->once())
-            ->method('pullFromZebra')
-            ->with(
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                }),
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                })
-            )
-            ->willReturn([$pulledTimesheet]);
-
-        $this->commandTester->execute(['--force' => true]);
-
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
-        $this->assertStringNotContainsString('was modified after remote version', $this->commandTester->getDisplay());
-        $this->assertStringContainsString('Pulled 1 timesheet(s)', $this->commandTester->getDisplay());
+        $this->assertSame(Command::SUCCESS, $this->status);
+        $this->assertStringContainsString('No remote timesheets found for 2026-03-10', $output);
+        $this->assertSame([], $this->timesheets->all());
     }
 
     public function testPullWithDateOption(): void
     {
-        $date = Carbon::parse('2024-01-15')->startOfDay();
+        $this->api->setEntry(555, ['date' => '2024-01-15']);
+        $this->api->setEntry(556, ['date' => '2024-01-16']);
+        $this->pull(['--date' => '2024-01-15'], ['Confirm all']);
 
-        $this->zebraRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->with(
-                $this->callback(function ($d) use ($date) {
-                    return $d instanceof Carbon && $d->format('Y-m-d') === $date->format('Y-m-d');
-                }),
-                $this->callback(function ($d) use ($date) {
-                    return $d instanceof Carbon && $d->format('Y-m-d') === $date->format('Y-m-d');
-                })
-            )
-            ->willReturn([]);
-
-        $this->commandTester->execute(['--date' => '2024-01-15']);
-
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
+        $this->assertSame(Command::SUCCESS, $this->status);
+        $this->assertNotNull($this->timesheets->getByZebraId(555));
+        $this->assertNull($this->timesheets->getByZebraId(556));
     }
 
     public function testPullWithYesterdayOption(): void
     {
-        $yesterday = Carbon::yesterday();
+        $this->api->setEntry(555, ['date' => '2026-03-09']);
+        $this->pull(['--yesterday' => true], ['Confirm all']);
 
-        $this->zebraRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->with(
-                $this->callback(function ($d) use ($yesterday) {
-                    return $d instanceof Carbon && $d->format('Y-m-d') === $yesterday->format('Y-m-d');
-                }),
-                $this->callback(function ($d) use ($yesterday) {
-                    return $d instanceof Carbon && $d->format('Y-m-d') === $yesterday->format('Y-m-d');
-                })
-            )
-            ->willReturn([]);
-
-        $this->commandTester->execute(['--yesterday' => true]);
-
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
+        $this->assertNotNull($this->timesheets->getByZebraId(555));
     }
 
     public function testPullWithInvalidDate(): void
     {
-        $this->commandTester->execute(['--date' => 'invalid-date']);
+        $this->assertStringContainsString('Invalid date format', $this->pull(['--date' => 'invalid-date']));
+        $this->assertSame(Command::FAILURE, $this->status);
+    }
 
-        $this->assertEquals(1, $this->commandTester->getStatusCode());
-        $this->assertStringContainsString('Invalid date format', $this->commandTester->getDisplay());
+    public function testPullWithImpossibleDate(): void
+    {
+        $output = $this->pull(['--date' => '2025-02-30']);
+        $this->assertStringContainsString('The date 2025-02-30 does not exist', $output);
+        $this->assertSame(Command::FAILURE, $this->status);
+        $this->assertSame([], $this->api->requests);
     }
 
     public function testPullWithBothDateAndYesterdayOptions(): void
     {
-        $this->commandTester->execute(['--date' => '2024-01-15', '--yesterday' => true]);
-
-        $this->assertEquals(1, $this->commandTester->getStatusCode());
-        $this->assertStringContainsString('Cannot specify both', $this->commandTester->getDisplay());
+        $output = $this->pull(['--date' => '2024-01-15', '--yesterday' => true]);
+        $this->assertStringContainsString('Cannot specify both --date and --yesterday', $output);
+        $this->assertSame(Command::FAILURE, $this->status);
     }
 
-    public function testPullSuccessfully(): void
+    public function testPullWithConfirmAll(): void
     {
-        $date = Carbon::today();
-        $remoteTimesheet = TimesheetFactory::create(
-            $this->activity,
-            'Remote description',
-            null,
-            3.0,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()
-        );
+        $this->api->setEntry(555, ['description' => 'One']);
+        $this->api->setEntry(556, ['description' => 'Two', 'time' => 2.5]);
+        $output = $this->pull([], ['Confirm all']);
 
-        $pulledTimesheet = TimesheetFactory::create(
-            $this->activity,
-            'Remote description',
-            null,
-            3.0,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()
-        );
-
-        $this->zebraRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->with(
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                }),
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                })
-            )
-            ->willReturn([$remoteTimesheet]);
-
-        $this->localRepository
-            ->expects($this->exactly(2))
-            ->method('getByZebraId')
-            ->with(12345)
-            ->willReturn(null);
-
-        $this->syncService
-            ->expects($this->once())
-            ->method('pullFromZebra')
-            ->with(
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                }),
-                $this->callback(function ($d) {
-                    return $d instanceof Carbon && $d->isToday();
-                })
-            )
-            ->willReturn([$pulledTimesheet]);
-
-        $this->commandTester->setInputs(['Confirm each']);
-        $this->commandTester->execute([]);
-
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
-        $this->assertStringContainsString('Timesheets to be pulled', $this->commandTester->getDisplay());
-        $this->assertStringContainsString('Pulled 1 timesheet(s)', $this->commandTester->getDisplay());
+        $this->assertSame(Command::SUCCESS, $this->status);
+        $this->assertStringContainsString('Timesheets to be pulled', $output);
+        $this->assertStringContainsString('Pulled 2 timesheet(s)', $output);
+        $this->assertSame('One', $this->timesheets->getByZebraId(555)?->description);
+        $this->assertSame(2.5, $this->timesheets->getByZebraId(556)?->time);
     }
 
-    public function testPullMultipleTimesheetsWithConfirmAll(): void
+    public function testPullWithConfirmEach(): void
     {
-        $date = Carbon::today();
-        $remoteTimesheet1 = TimesheetFactory::create(
-            $this->activity,
-            'Remote description 1',
-            null,
-            2.5,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()
-        );
+        $this->api->setEntry(555);
+        $this->api->setEntry(556);
+        $output = $this->pull([], ['Confirm each', 'no', 'yes']);
 
-        $remoteTimesheet2 = TimesheetFactory::create(
-            $this->activity,
-            'Remote description 2',
-            null,
-            3.0,
-            $date,
-            $this->role,
-            false,
-            [],
-            12346,
-            Carbon::now()
-        );
-
-        $pulledTimesheet1 = TimesheetFactory::create(
-            $this->activity,
-            'Remote description 1',
-            null,
-            2.5,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()
-        );
-
-        $pulledTimesheet2 = TimesheetFactory::create(
-            $this->activity,
-            'Remote description 2',
-            null,
-            3.0,
-            $date,
-            $this->role,
-            false,
-            [],
-            12346,
-            Carbon::now()
-        );
-
-        $this->zebraRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->willReturn([$remoteTimesheet1, $remoteTimesheet2]);
-
-        $this->localRepository
-            ->expects($this->exactly(4))
-            ->method('getByZebraId')
-            ->willReturnCallback(function ($zebraId) {
-                return null;
-            });
-
-        $this->syncService
-            ->expects($this->once())
-            ->method('pullFromZebra')
-            ->willReturn([$pulledTimesheet1, $pulledTimesheet2]);
-
-        $this->commandTester->setInputs(['Confirm all']);
-        $this->commandTester->execute([]);
-
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
-        $this->assertStringContainsString('Timesheets to be pulled', $this->commandTester->getDisplay());
-        $this->assertStringContainsString('Pulled 2 timesheet(s)', $this->commandTester->getDisplay());
-        $this->assertStringNotContainsString('was modified after remote version', $this->commandTester->getDisplay());
+        $this->assertStringContainsString('Skipped 1 timesheet(s)', $output);
+        $this->assertNull($this->timesheets->getByZebraId(555));
+        $this->assertNotNull($this->timesheets->getByZebraId(556));
     }
 
-    public function testPullMultipleTimesheetsWithAbort(): void
+    public function testPullWithAbort(): void
     {
-        $date = Carbon::today();
-        $remoteTimesheet1 = TimesheetFactory::create(
-            $this->activity,
-            'Remote description 1',
-            null,
-            2.5,
-            $date,
-            $this->role,
-            false,
-            [],
-            12345,
-            Carbon::now()
-        );
+        $this->api->setEntry(555);
+        $output = $this->pull([], ['Abort']);
 
-        $remoteTimesheet2 = TimesheetFactory::create(
-            $this->activity,
-            'Remote description 2',
-            null,
-            3.0,
-            $date,
-            $this->role,
-            false,
-            [],
-            12346,
-            Carbon::now()
-        );
+        $this->assertSame(Command::SUCCESS, $this->status);
+        $this->assertStringContainsString('Pull cancelled', $output);
+        $this->assertSame([], $this->timesheets->all());
+    }
 
-        $this->zebraRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->willReturn([$remoteTimesheet1, $remoteTimesheet2]);
+    public function testPullKeepsWhatZebraDoesNotKnow(): void
+    {
+        $this->createSyncedTimesheet();
+        $data = $this->getTimesheet()->toArray();
+        $this->storeTimesheet(['frameUuids' => ['aaaaaaa1'], 'doNotSync' => true] + $data);
+        $this->changeEntry(['time' => 2.0]);
+        $this->pull();
 
-        $this->syncService
-            ->expects($this->never())
-            ->method('pullFromZebra');
-
-        $this->commandTester->setInputs(['Abort']);
-        $this->commandTester->execute([]);
-
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
-        $this->assertStringContainsString('Timesheets to be pulled', $this->commandTester->getDisplay());
-        $this->assertStringContainsString('Pull cancelled', $this->commandTester->getDisplay());
+        $timesheet = $this->getTimesheet();
+        $this->assertSame(2.0, $timesheet->time);
+        $this->assertSame(['aaaaaaa1'], $timesheet->frameUuids);
+        $this->assertTrue($timesheet->doNotSync);
     }
 }

@@ -89,7 +89,7 @@ class TimesheetListCommand extends Command
                 $to = $date;
             }
         } catch (\InvalidArgumentException $e) {
-            $io->error($e->getMessage());
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
 
@@ -171,7 +171,8 @@ class TimesheetListCommand extends Command
 
         // Format and display
         $outputContent = $this->formatTimesheets($timesheets, $from, $to, $frames);
-        $io->writeln($outputContent);
+        // The table is formatted already, so user text in it must not be formatted again
+        $io->writeln($outputContent, OutputInterface::OUTPUT_RAW);
 
         // Display totals
         $io->writeln('');
@@ -215,7 +216,7 @@ class TimesheetListCommand extends Command
             $roleDisplay = $timesheet->individualAction
                 ? 'Individual'
                 : ($timesheet->role !== null ? $timesheet->role->name : 'N/A');
-            $description = $timesheet->description !== '' ? $timesheet->description : '';
+            $description = PlainText::removeControlSequences($timesheet->description);
             $uuidDisplay = $timesheet->uuid; // Show full UUID for editing
             $zebraIdDisplay = $timesheet->zebraId !== null ? (string) $timesheet->zebraId : '-';
 
@@ -243,12 +244,12 @@ class TimesheetListCommand extends Command
                     $table->addRow([
                         $uuidDisplay,
                         $zebraIdDisplay,
-                        $activityDisplay,
-                        $roleDisplay,
+                        PlainText::format($activityDisplay),
+                        PlainText::format($roleDisplay),
                         $frameTimeFormatted,
                         $timeFormatted,
                         $issueKeyLine,
-                        $descriptionLine,
+                        PlainText::format($descriptionLine),
                     ]);
                 } else {
                     // Subsequent lines only show issue keys and description (other columns empty)
@@ -260,7 +261,7 @@ class TimesheetListCommand extends Command
                         '',
                         '',
                         $issueKeyLine,
-                        $descriptionLine,
+                        PlainText::format($descriptionLine),
                     ]);
                 }
             }
@@ -379,6 +380,16 @@ class TimesheetListCommand extends Command
         // If no matching frames found, return '-'
         if (empty($matchingFrames)) {
             return '-';
+        }
+
+        // from-frames creates one timesheet for each role. The role can be changed by hand, though.
+        $framesOfRole = array_filter(
+            $matchingFrames,
+            static fn($frame) => $frame->isIndividual === $timesheet->individualAction
+                && $frame->roleId === $timesheet->roleId
+        );
+        if ($framesOfRole !== []) {
+            $matchingFrames = $framesOfRole;
         }
 
         // Aggregate duration from all matching frames

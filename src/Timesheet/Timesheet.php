@@ -11,6 +11,7 @@ use Tcrawf\Zebra\Activity\ActivityInterface;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
 use Tcrawf\Zebra\EntityKey\EntitySource;
+use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
@@ -47,6 +48,10 @@ class Timesheet implements TimesheetInterface
         return $this->activityCache;
     }
 
+    if ($this->activityRepository !== null) {
+        return $this->activityCache = UnknownActivity::create($this->activityKey);
+    }
+
             throw new \RuntimeException(
                 'Activity not available. Timesheet was loaded without ActivityRepository.'
             );
@@ -70,9 +75,8 @@ class Timesheet implements TimesheetInterface
             $this->roleCache = $loadedRole;
             return $loadedRole;
         }
-        // Role not found - return null instead of throwing error
-        // This handles cases where role was deleted or user no longer has access
-        return null;
+        // The user may not have the role anymore, but the timesheet still does
+        return $this->roleCache ?? new Role($this->roleId, null, "Role {$this->roleId}");
     }
 
             // Otherwise return cached role (set during construction)
@@ -90,6 +94,12 @@ class Timesheet implements TimesheetInterface
             return $this->updatedAtValue->copy();
         }
     }
+    private ?CarbonInterface $zebraUpdatedAtValue;
+    public CarbonInterface|null $zebraUpdatedAt {
+        get {
+            return $this->zebraUpdatedAtValue?->copy();
+        }
+    }
 
     public function __construct(
         UuidInterface $uuid,
@@ -105,7 +115,9 @@ class Timesheet implements TimesheetInterface
         CarbonInterface|int|string|null $updatedAt = null,
         public bool $doNotSync = false,
         ?UserRepositoryInterface $userRepository = null,
-        ?ActivityRepositoryInterface $activityRepository = null
+        ?ActivityRepositoryInterface $activityRepository = null,
+        CarbonInterface|int|null $zebraUpdatedAt = null,
+        public array $missingFields = []
     ) {
         // Store UUID hex value
         $this->uuid = $uuid->getHex();
@@ -213,6 +225,9 @@ class Timesheet implements TimesheetInterface
         $this->updatedAtValue = $updatedAt !== null
             ? $this->convertToCarbon($updatedAt)->utc()
             : Carbon::now()->utc();
+        $this->zebraUpdatedAtValue = $zebraUpdatedAt !== null
+            ? $this->convertToCarbon($zebraUpdatedAt)->utc()
+            : null;
     }
 
     /**
@@ -233,20 +248,7 @@ class Timesheet implements TimesheetInterface
             return Carbon::createFromTimestamp($value, 'Europe/Zurich');
         }
 
-        // Check if it's a date-only string (Y-m-d format) - these are stored as Europe/Zurich dates
-        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
-            // Parse as Europe/Zurich date to match API timezone
-            return Carbon::parse($value, 'Europe/Zurich')->startOfDay();
-        }
-
-        // Parse other strings in local timezone, then convert to Europe/Zurich
-        // This ensures strings without timezone info are interpreted in user's local timezone
-        static $timezoneFormatter = null;
-        if ($timezoneFormatter === null) {
-            $timezoneFormatter = new TimezoneFormatter();
-        }
-        $localParsed = $timezoneFormatter->parseLocalToUtc($value);
-        return $localParsed->setTimezone('Europe/Zurich');
+        return TimesheetDateHelper::parseDateString($value);
     }
 
     /**
@@ -316,7 +318,9 @@ class Timesheet implements TimesheetInterface
             'zebraId' => $this->zebraId,
             'updatedAt' => $this->updatedAtValue->timestamp,
             'doNotSync' => $this->doNotSync
-        ];
+        ] + ($this->zebraUpdatedAtValue !== null
+            ? ['zebraUpdatedAt' => $this->zebraUpdatedAtValue->timestamp]
+            : []);
     }
 
     public function __toString(): string

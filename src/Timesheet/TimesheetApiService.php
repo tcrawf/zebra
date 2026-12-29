@@ -18,6 +18,11 @@ final class TimesheetApiService implements TimesheetApiServiceInterface
     private const string API_URL = '/api/v2/timesheets';
 
     /**
+     * Many web servers reject longer request lines (8 KB).
+     */
+    private const int MAXIMUM_URL_LENGTH = 8000;
+
+    /**
      * @param ClientInterface $httpClient
      */
     public function __construct(
@@ -35,10 +40,11 @@ final class TimesheetApiService implements TimesheetApiServiceInterface
     public function create(array $data): array
     {
         $this->validateCreateData($data);
+        $this->validateUrlLength(self::API_URL, $data);
 
         try {
             $response = $this->httpClient->request('POST', self::API_URL, [
-                'query' => $this->formatQueryParams($data),
+                'query' => $this->removeNullValues($data),
             ]);
             $body = (string) $response->getBody();
             $responseData = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
@@ -67,10 +73,11 @@ final class TimesheetApiService implements TimesheetApiServiceInterface
     public function update(int $id, array $data): array
     {
         $this->validateUpdateData($data);
+        $this->validateUrlLength(self::API_URL . '/' . $id, $data);
 
         try {
             $response = $this->httpClient->request('PUT', self::API_URL . '/' . $id, [
-                'query' => $this->formatQueryParams($data),
+                'query' => $this->removeNullValues($data),
             ]);
             $body = (string) $response->getBody();
             $responseData = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
@@ -123,7 +130,7 @@ final class TimesheetApiService implements TimesheetApiServiceInterface
     {
         try {
             $response = $this->httpClient->request('GET', self::API_URL, [
-                'query' => $this->formatQueryParams($filters),
+                'query' => $this->buildFilterQuery($filters),
             ]);
             $body = (string) $response->getBody();
             $data = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
@@ -238,27 +245,53 @@ final class TimesheetApiService implements TimesheetApiServiceInterface
     }
 
     /**
-     * Format data as query parameters for API requests.
+     * The API takes the texts as query parameters, so a long description makes the URL too long.
      *
+     * @param string $path
+     * @param array<string, mixed> $data
+     * @throws InvalidArgumentException
+     */
+    private function validateUrlLength(string $path, array $data): void
+    {
+        $query = http_build_query($this->removeNullValues($data), '', '&', PHP_QUERY_RFC3986);
+        $length = strlen($path . '?' . $query);
+        if ($length > self::MAXIMUM_URL_LENGTH) {
+            throw new InvalidArgumentException(sprintf(
+                'The description and client description are too long for Zebra (%d of at most %d characters, ' .
+                'special characters count several times). Shorten them with "zebra timesheet:edit".',
+                $length,
+                self::MAXIMUM_URL_LENGTH
+            ));
+        }
+    }
+
+    /**
      * @param array<string, mixed> $data
      * @return array<string, mixed>
      */
-    private function formatQueryParams(array $data): array
+    private function removeNullValues(array $data): array
     {
-        $params = [];
+        return array_filter($data, static fn(mixed $value): bool => $value !== null);
+    }
 
-        // Handle array parameters (users[], projects[], etc.)
-        foreach ($data as $key => $value) {
-            if (is_array($value)) {
-                // For array values, format as array notation
-                foreach ($value as $item) {
-                    $params[$key . '[]'] = $item;
-                }
-            } elseif ($value !== null) {
-                $params[$key] = $value;
+    /**
+     * Build the query string of filters. A filter with several values is repeated as "name[]".
+     *
+     * @param array<string, mixed> $filters
+     */
+    private function buildFilterQuery(array $filters): string
+    {
+        $parameters = [];
+        foreach ($this->removeNullValues($filters) as $name => $value) {
+            if (!is_array($value)) {
+                $parameters[] = http_build_query([$name => $value], '', '&', PHP_QUERY_RFC3986);
+                continue;
+            }
+            foreach ($value as $item) {
+                $parameters[] = http_build_query([$name . '[]' => $item], '', '&', PHP_QUERY_RFC3986);
             }
         }
 
-        return $params;
+        return implode('&', $parameters);
     }
 }

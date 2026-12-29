@@ -328,7 +328,7 @@ class ZebraTimesheetRepositoryTest extends TestCase
             ->with(12345, $this->isType('array'));
 
         $this->apiService
-            ->expects($this->once())
+            ->expects($this->exactly(2)) // To find out what must be cleared, and to load the result
             ->method('fetchById')
             ->with(12345)
             ->willReturn($apiData);
@@ -405,29 +405,6 @@ class ZebraTimesheetRepositoryTest extends TestCase
         $result = $this->repository->delete($zebraId, fn($id) => $confirmed);
 
         $this->assertFalse($result);
-    }
-
-    public function testFetchRawApiData(): void
-    {
-        $zebraId = 12345;
-        $apiData = [
-            'id' => $zebraId,
-            'occupation_id' => 123,
-            'date' => '2024-01-15',
-            'time' => 2.5,
-            'description' => 'Test description',
-            'individual_action' => true,
-        ];
-
-        $this->apiService
-            ->expects($this->once())
-            ->method('fetchById')
-            ->with($zebraId)
-            ->willReturn($apiData);
-
-        $result = $this->repository->fetchRawApiData($zebraId);
-
-        $this->assertEquals($apiData, $result);
     }
 
     public function testConvertApiDataToTimesheetsSkipsInvalidData(): void

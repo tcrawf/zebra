@@ -39,7 +39,7 @@ class ZebraTimesheetRepository implements ZebraTimesheetRepositoryInterface
     public function all(): array
     {
         $apiData = $this->apiService->fetchAll();
-        return $this->convertApiDataToTimesheets($apiData);
+        return $this->convertApiDataToTimesheets($apiData)->timesheets;
     }
 
     /**
@@ -68,21 +68,15 @@ class ZebraTimesheetRepository implements ZebraTimesheetRepositoryInterface
     {
         try {
             $apiData = $this->apiService->fetchById($zebraId);
-            return TimesheetFactory::fromApiResponse($apiData, $this->activityRepo, $this->userRepo);
         } catch (ZebraApiException $e) {
-            // Check if this is a 404 error (timesheet not found)
-            $is404 = $e->getCode() === 404
-                || str_contains($e->getMessage(), '404')
-                || str_contains($e->getMessage(), 'not found');
-            if ($is404) {
-                // Return null to indicate not found (will be handled by caller)
+            // Null means that the entry does not exist, any other problem must not look like a deleted entry
+            if ($e->getCode() === 404) {
                 return null;
             }
-            // Re-throw other ZebraApiExceptions
             throw $e;
-        } catch (TrackException $e) {
-            return null;
         }
+
+        return TimesheetFactory::fromApiResponse(['id' => $zebraId] + $apiData, $this->activityRepo, $this->userRepo);
     }
 
     /**
@@ -94,6 +88,19 @@ class ZebraTimesheetRepository implements ZebraTimesheetRepositoryInterface
      */
     public function getByDateRange(CarbonInterface|int|string $from, CarbonInterface|int|string|null $to = null): array
     {
+        return $this->fetchByDateRange($from, $to)->timesheets;
+    }
+
+    /**
+     * Get timesheets within a date range, together with the entries that cannot be used.
+     *
+     * @param CarbonInterface|int|string $from The start date (inclusive)
+     * @param CarbonInterface|int|string|null $to The end date (inclusive, optional)
+     */
+    public function fetchByDateRange(
+        CarbonInterface|int|string $from,
+        CarbonInterface|int|string|null $to = null
+    ): ZebraTimesheetList {
         // Convert input dates to Europe/Zurich timezone (API timezone)
         // If input is already a Carbon object, preserve the calendar date when setting timezone
         if ($from instanceof CarbonInterface) {
@@ -212,7 +219,7 @@ class ZebraTimesheetRepository implements ZebraTimesheetRepositoryInterface
     {
         $activityId = $entry['occupation_id'] ?? $entry['occupid'] ?? null;
         $entryRoleId = $entry['role_id'] ?? null;
-        $roleId = $timesheet->role?->id;
+        $roleId = $timesheet->roleId;
 
         return (string) $activityId === (string) $timesheet->activity->entityKey->id
             && trim((string) ($entry['description'] ?? '')) === trim($timesheet->description)
@@ -268,7 +275,8 @@ class ZebraTimesheetRepository implements ZebraTimesheetRepositoryInterface
      * @param callable $confirmationCallback Callback to confirm the update.
      *                                       Must return true to proceed, false to cancel.
      *                                       Receives the timesheet as parameter.
-     * @return TimesheetInterface|null The updated timesheet with remote data, or null if cancelled
+     * @return TimesheetInterface|null The entry as Zebra stored it, or null if cancelled
+     * @throws TrackException If the entry was updated but could not be loaded afterwards
      */
     public function update(TimesheetInterface $timesheet, callable $confirmationCallback): ?TimesheetInterface
     {
@@ -283,10 +291,49 @@ class ZebraTimesheetRepository implements ZebraTimesheetRepositoryInterface
         }
 
         $apiData = $this->convertTimesheetToApiData($timesheet);
-        $this->apiService->update($timesheet->zebraId, $apiData);
+        $this->apiService->update(
+            $timesheet->zebraId,
+            $apiData + $this->getClearedFields($timesheet->zebraId, $apiData)
+        );
 
-        // After successful update, fetch the updated timesheet
-        return $this->getByZebraId($timesheet->zebraId);
+        try {
+            $updatedTimesheet = $this->getByZebraId($timesheet->zebraId);
+            $reason = 'Zebra does not find it anymore';
+        } catch (\Exception $e) {
+            $updatedTimesheet = null;
+            $reason = $e->getMessage();
+        }
+
+        return $updatedTimesheet ?? throw new TrackException(sprintf(
+            'The entry with ID %1$d was updated in Zebra, but it could not be loaded afterwards: %2$s. ' .
+            'The local timesheet was left as it is. Compare it with Zebra: zebra timesheet:pull %3$s',
+            $timesheet->zebraId,
+            rtrim($reason, '.'),
+            $timesheet->uuid
+        ));
+    }
+
+    /**
+     * Get the fields that must be emptied in Zebra. Zebra keeps the value of a field that is not sent, and an empty
+     * value is only sent if there is something to clear.
+     *
+     * @param int $zebraId
+     * @param array<string, mixed> $apiData The fields that have a value
+     * @return array<string, string>
+     */
+    private function getClearedFields(int $zebraId, array $apiData): array
+    {
+        $emptyFields = array_diff(['client_description', 'role_id'], array_keys($apiData));
+        if ($emptyFields === []) {
+            return [];
+        }
+
+        $entry = $this->apiService->fetchById($zebraId);
+
+        return array_fill_keys(
+            array_filter($emptyFields, static fn(string $field): bool => !empty($entry[$field])),
+            ''
+        );
     }
 
     /**
@@ -313,27 +360,26 @@ class ZebraTimesheetRepository implements ZebraTimesheetRepositoryInterface
     /**
      * Convert API data array to Timesheet objects.
      *
-     * @param array<int, array<string, mixed>> $apiData
-     * @return array<TimesheetInterface>
+     * @param array<int, array<string, mixed>> $apiData Entries indexed by Zebra ID
      */
-    private function convertApiDataToTimesheets(array $apiData): array
+    private function convertApiDataToTimesheets(array $apiData): ZebraTimesheetList
     {
         $timesheets = [];
+        $skipped = [];
 
-        foreach ($apiData as $timesheetData) {
+        foreach ($apiData as $zebraId => $timesheetData) {
             try {
                 $timesheets[] = TimesheetFactory::fromApiResponse(
                     $timesheetData,
                     $this->activityRepo,
                     $this->userRepo
                 );
-            } catch (TrackException $e) {
-                // Skip timesheets that cannot be converted
-                continue;
+            } catch (TrackException | InvalidArgumentException $e) {
+                $skipped[$zebraId] = $e->getMessage();
             }
         }
 
-        return $timesheets;
+        return new ZebraTimesheetList($timesheets, $skipped);
     }
 
     /**
@@ -344,6 +390,15 @@ class ZebraTimesheetRepository implements ZebraTimesheetRepositoryInterface
      */
     private function convertTimesheetToApiData(TimesheetInterface $timesheet): array
     {
+        if (UnknownActivity::is($timesheet->activity)) {
+            throw new InvalidArgumentException(sprintf(
+                'Its activity (ID %1$s) does not exist in the project data. Run "zebra refresh", ' .
+                'or choose another activity with "zebra timesheet:edit %2$s".',
+                $timesheet->activityKey->toString(),
+                $timesheet->uuid
+            ));
+        }
+
         $activityId = is_int($timesheet->activity->entityKey->id)
             ? $timesheet->activity->entityKey->id
             : null;
@@ -360,12 +415,12 @@ class ZebraTimesheetRepository implements ZebraTimesheetRepositoryInterface
             'date' => $timesheet->date->setTimezone('Europe/Zurich')->format('Y-m-d'),
         ];
 
-        if ($timesheet->clientDescription !== null) {
+        if (($timesheet->clientDescription ?? '') !== '') {
             $data['client_description'] = $timesheet->clientDescription;
         }
 
-        if ($timesheet->role !== null) {
-            $data['role_id'] = $timesheet->role->id;
+        if ($timesheet->roleId !== null) {
+            $data['role_id'] = $timesheet->roleId;
         }
 
         return $data;
@@ -393,18 +448,5 @@ class ZebraTimesheetRepository implements ZebraTimesheetRepositoryInterface
             $timezoneFormatter = new TimezoneFormatter();
         }
         return $timezoneFormatter->parseLocalToUtc($value);
-    }
-
-    /**
-     * Fetch raw API data for a timesheet by Zebra ID.
-     * This is useful for getting raw date fields that need timezone conversion.
-     *
-     * @param int $zebraId The Zebra API ID
-     * @return array<string, mixed> Raw API response data
-     * @throws TrackException
-     */
-    public function fetchRawApiData(int $zebraId): array
-    {
-        return $this->apiService->fetchById($zebraId);
     }
 }

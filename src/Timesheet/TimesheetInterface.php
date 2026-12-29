@@ -6,6 +6,7 @@ namespace Tcrawf\Zebra\Timesheet;
 
 use Carbon\CarbonInterface;
 use Tcrawf\Zebra\Activity\ActivityInterface;
+use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
 use Tcrawf\Zebra\Role\RoleInterface;
 
 /**
@@ -27,6 +28,10 @@ interface TimesheetInterface
      */
     public function getProjectId(): int;
 
+    public EntityKeyInterface $activityKey {
+        get;
+    }
+
     public string $description {
         get;
     }
@@ -47,6 +52,13 @@ interface TimesheetInterface
     }
 
     public RoleInterface|null $role {
+        get;
+    }
+
+    /**
+     * Get the role ID, which is also known if the user does not have the role anymore.
+     */
+    public int|null $roleId {
         get;
     }
 
@@ -74,6 +86,23 @@ interface TimesheetInterface
      * Get the updated at time as a CarbonInterface object.
      */
     public CarbonInterface $updatedAt {
+        get;
+    }
+
+    /**
+     * Get the time at which the entry was last changed according to Zebra. For a local timesheet this is the state at
+     * the last push or pull: it has local changes if updatedAt is later. Null if it is unknown.
+     */
+    public CarbonInterface|null $zebraUpdatedAt {
+        get;
+    }
+
+    /**
+     * Get the names of the fields that the response of Zebra did not contain, always empty for local timesheets.
+     *
+     * @return array<string>
+     */
+    public array $missingFields {
         get;
     }
 

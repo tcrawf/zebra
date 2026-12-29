@@ -306,4 +306,18 @@ class TimesheetDateHelperTest extends TestCase
         $this->assertStringContainsString('2025-12-05', $formatted);
         $this->assertStringContainsString(' - ', $formatted);
     }
+
+    public function testImpossibleDatesAreRejected(): void
+    {
+        foreach (['2025-02-30', '2026-04-31', '2025-02-29 10:00'] as $date) {
+            try {
+                TimesheetDateHelper::parseDateString($date);
+                $this->fail("{$date} was accepted");
+            } catch (InvalidArgumentException $e) {
+                $this->assertStringContainsString('does not exist', $e->getMessage());
+            }
+        }
+
+        $this->assertSame('2024-02-29', TimesheetDateHelper::parseDateString('2024-02-29')->format('Y-m-d'));
+    }
 }

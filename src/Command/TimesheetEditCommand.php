@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Command;
 
-use Carbon\Carbon;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Completion\CompletionInput;
 use Symfony\Component\Console\Completion\CompletionSuggestions;
@@ -14,6 +13,7 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Question\ConfirmationQuestion;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Tcrawf\Zebra\Activity\ActivityInterface;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Command\Autocompletion\TimesheetAutocompletion;
 use Tcrawf\Zebra\Command\Trait\ActivityResolutionTrait;
@@ -23,11 +23,15 @@ use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
+use Tcrawf\Zebra\Timesheet\TimesheetComparison;
+use Tcrawf\Zebra\Timesheet\TimesheetDateHelper;
 use Tcrawf\Zebra\Timesheet\TimesheetFactory;
+use Tcrawf\Zebra\Timesheet\TimesheetHours;
 use Tcrawf\Zebra\Timesheet\TimesheetInterface;
+use Tcrawf\Zebra\Timesheet\TimesheetResolver;
+use Tcrawf\Zebra\Timesheet\TimesheetSyncState;
 use Tcrawf\Zebra\Timesheet\ZebraTimesheetRepositoryInterface;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
-use Tcrawf\Zebra\Uuid\Uuid;
 
 class TimesheetEditCommand extends Command
 {
@@ -50,7 +54,7 @@ class TimesheetEditCommand extends Command
         $this
             ->setName('timesheet:edit')
             ->setDescription('Edit a timesheet entry')
-            ->addArgument('timesheet', InputArgument::OPTIONAL, 'Timesheet UUID')
+            ->addArgument('timesheet', InputArgument::OPTIONAL, 'Timesheet UUID, its start, or a position (-1)')
             ->addOption('editor', null, InputOption::VALUE_OPTIONAL, 'Editor command (default: $EDITOR or $VISUAL)')
             ->addOption('activity', 'a', InputOption::VALUE_REQUIRED, 'Activity alias or ID')
             ->addOption('description', 'd', InputOption::VALUE_REQUIRED, 'Description')
@@ -60,7 +64,7 @@ class TimesheetEditCommand extends Command
                 InputOption::VALUE_REQUIRED,
                 'Client description (empty string to clear)'
             )
-            ->addOption('time', 't', InputOption::VALUE_REQUIRED, 'Time in hours (0.25 increments)')
+            ->addOption('time', 't', InputOption::VALUE_REQUIRED, 'Time in hours, e.g. 1.5 (0.25 increments)')
             ->addOption('date', null, InputOption::VALUE_REQUIRED, 'Date in Y-m-d format')
             ->addOption('individual', null, InputOption::VALUE_NONE, 'Set as individual action')
             ->addOption('no-individual', null, InputOption::VALUE_NONE, 'Set as non-individual')
@@ -81,14 +85,15 @@ class TimesheetEditCommand extends Command
         $io = new SymfonyStyle($input, $output);
 
         $timesheetIdentifier = $input->getArgument('timesheet');
-        $timesheet = $this->resolveTimesheet($timesheetIdentifier, $io);
+        if ($timesheetIdentifier === null) {
+            $io->writeln('<fg=red>No timesheet specified. Please provide a timesheet UUID.</fg=red>');
+            return Command::FAILURE;
+        }
 
-        if ($timesheet === null) {
-            if ($timesheetIdentifier === null) {
-                $io->writeln('<fg=red>No timesheet specified. Please provide a timesheet UUID.</fg=red>');
-            } else {
-                $io->writeln("<fg=red>Timesheet '{$timesheetIdentifier}' not found</fg=red>");
-            }
+        try {
+            $timesheet = (new TimesheetResolver($this->timesheetRepository))->resolve($timesheetIdentifier);
+        } catch (\InvalidArgumentException $e) {
+            $io->writeln('<fg=red>' . PlainText::format($e->getMessage()) . '</fg=red>');
             return Command::FAILURE;
         }
 
@@ -109,58 +114,15 @@ class TimesheetEditCommand extends Command
 
         // Check sync status before editing (interactive editor path)
         if ($timesheet->zebraId !== null) {
-            $shouldSync = $this->checkSyncStatus($timesheet, $io, $input);
-            if ($shouldSync) {
-                // User chose to sync, fetch from Zebra and update local
-                try {
-                    $remoteTimesheet = $this->zebraTimesheetRepository->getByZebraId($timesheet->zebraId);
-                    if ($remoteTimesheet !== null) {
-                        // Update local timesheet with remote data, preserving UUID, frameUuids, and doNotSync
-                        $existingUuid = Uuid::fromHex($timesheet->uuid);
-                        $updatedTimesheet = TimesheetFactory::create(
-                            $remoteTimesheet->activity,
-                            $remoteTimesheet->description,
-                            $remoteTimesheet->clientDescription,
-                            $remoteTimesheet->time,
-                            $remoteTimesheet->date,
-                            $remoteTimesheet->role,
-                            $remoteTimesheet->individualAction,
-                            $timesheet->frameUuids, // Preserve original frame UUIDs
-                            $remoteTimesheet->zebraId,
-                            $remoteTimesheet->updatedAt,
-                            $existingUuid, // Preserve existing UUID to update, not create new
-                            $timesheet->doNotSync // Preserve doNotSync flag
-                        );
-
-                        // Verify UUID was preserved
-                        if ($updatedTimesheet->uuid !== $timesheet->uuid) {
-                            throw new \RuntimeException(
-                                sprintf(
-                                    'UUID mismatch: expected %s, got %s. Cannot sync.',
-                                    $timesheet->uuid,
-                                    $updatedTimesheet->uuid
-                                )
-                            );
-                        }
-
-                        // Use update() to ensure we're updating the existing timesheet, not creating a new one
-                        $this->timesheetRepository->update($updatedTimesheet);
-                        $timesheet = $updatedTimesheet;
-                        $io->success('Timesheet synced from Zebra. Proceeding with edit...');
-                    }
-                } catch (\Exception $e) {
-                    $io->warning('Failed to sync from Zebra: ' . $e->getMessage());
-                    $io->writeln('Proceeding with local version...');
-                }
-            }
+            $timesheet = $this->offerSync($timesheet, $io);
         }
 
         // Create JSON template
         $data = [
             'activity' => [
                 'key' => [
-                    'source' => $timesheet->activity->entityKey->source->value,
-                    'id' => $timesheet->activity->alias ?? $timesheet->activity->entityKey->toString(),
+                    'source' => $timesheet->activityKey->source->value,
+                    'id' => $timesheet->activity->alias ?? $timesheet->activityKey->toString(),
                 ],
             ],
             'description' => $timesheet->description,
@@ -168,7 +130,7 @@ class TimesheetEditCommand extends Command
             'time' => $timesheet->time,
             'date' => $timesheet->date->format('Y-m-d'),
             'isIndividual' => $timesheet->individualAction,
-            'role_id' => $timesheet->role !== null ? $timesheet->role->id : null,
+            'role_id' => $timesheet->roleId,
             'doNotSync' => $timesheet->doNotSync,
         ];
 
@@ -182,7 +144,7 @@ class TimesheetEditCommand extends Command
             try {
                 $editedJson = $this->externalEditor->edit($text, $editor);
             } catch (EditorException $e) {
-                $io->error(PlainText::format($e->getMessage()));
+                $io->error(PlainText::removeControlSequences($e->getMessage()));
                 return Command::FAILURE;
             }
 
@@ -194,47 +156,17 @@ class TimesheetEditCommand extends Command
 
             try {
                 $editedData = json_decode($editedJson, true, 512, JSON_THROW_ON_ERROR);
+                if (!is_array($editedData)) {
+                    throw new \RuntimeException('The content must be a JSON object.');
+                }
 
                 // Get activity (use edited activity if provided, otherwise keep existing)
-                $activity = $timesheet->activity;
-                if (isset($editedData['activity']) && isset($editedData['activity']['key'])) {
-                    $identifier = $editedData['activity']['key']['id'];
-
-                    // Try to resolve by alias first
-                    $newActivity = $this->activityRepository->getByAlias($identifier);
-
-                    if ($newActivity === null) {
-                        // Not found by alias, try as ID
-                        $source = \Tcrawf\Zebra\EntityKey\EntitySource::from($editedData['activity']['key']['source']);
-
-                        if (ctype_digit($identifier)) {
-                            // Numeric - try as Zebra ID
-                            $entityKey = new EntityKey($source, (int) $identifier);
-                            $newActivity = $this->activityRepository->get($entityKey);
-                        } else {
-                            // Try as UUID string for local activities
-                            try {
-                                $uuid = Uuid::fromHex($identifier);
-                                $entityKey = new EntityKey($source, $uuid);
-                                $newActivity = $this->activityRepository->get($entityKey);
-                            } catch (\Exception $e) {
-                                // Not a valid UUID, continue to error
-                            }
-                        }
-                    }
-
-                    if ($newActivity === null) {
-                        throw new \RuntimeException(
-                            "Activity with alias or ID '{$identifier}' not found."
-                        );
-                    }
-                    $activity = $newActivity;
-                }
+                $activity = $this->getEditedActivity($editedData, $timesheet, $data['activity']['key']['id']);
 
                 // Get isIndividual flag
                 $isIndividual = $timesheet->individualAction;
                 if (isset($editedData['isIndividual'])) {
-                    $isIndividual = (bool) $editedData['isIndividual'];
+                    $isIndividual = $this->getBoolean($editedData, 'isIndividual');
                 }
 
                 // Get role
@@ -245,12 +177,16 @@ class TimesheetEditCommand extends Command
                             'Cannot set role_id for individual timesheets. Set isIndividual to false first.'
                         );
                     }
-                    $newRole = $this->validateAndGetRole($editedData['role_id'], $io);
+                    $roleId = $editedData['role_id'];
+                    if (!is_int($roleId) && !(is_string($roleId) && ctype_digit($roleId))) {
+                        throw new \RuntimeException('role_id must be a number.');
+                    }
+                    $newRole = $this->validateAndGetRole((int) $roleId, $timesheet, $io);
                     if ($newRole === null) {
                         throw new \RuntimeException('Invalid role ID.');
                     }
                     $role = $newRole;
-                } elseif (array_key_exists('role_id', $editedData) && $editedData['role_id'] === null) {
+                } elseif (array_key_exists('role_id', $editedData)) {
                     $role = null;
                 }
 
@@ -271,62 +207,49 @@ class TimesheetEditCommand extends Command
                 if (!isset($editedData['date'])) {
                     throw new \RuntimeException('Date is required.');
                 }
-                try {
-                    // Parse date-only strings (Y-m-d format) as Europe/Zurich to match API timezone
-                    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $editedData['date'])) {
-                        $date = Carbon::parse($editedData['date'], 'Europe/Zurich')->startOfDay();
-                    } else {
-                        // For other formats, parse in local timezone then convert to Europe/Zurich
-                        $localTimezone = date_default_timezone_get();
-                        $localParsed = Carbon::parse($editedData['date'], $localTimezone);
-                        $date = $localParsed->setTimezone('Europe/Zurich')->startOfDay();
-                    }
-                } catch (\Exception $e) {
-                    throw new \RuntimeException("Invalid date format: {$editedData['date']}. Use YYYY-MM-DD format.");
-                }
+                $date = TimesheetDateHelper::parseDateString($this->getText($editedData, 'date'));
 
                 // Validate time
-                if (!isset($editedData['time']) || !is_numeric($editedData['time'])) {
-                    throw new \RuntimeException('Time is required and must be numeric.');
+                if (!isset($editedData['time'])) {
+                    throw new \RuntimeException('Time is required.');
                 }
-                $time = (float) $editedData['time'];
-
-                // Validate time is a multiple of 0.25
-                $remainder = fmod($time * 100, 25);
-                if (abs($remainder) > 0.0001) {
-                    throw new \RuntimeException("Time must be a multiple of 0.25, got: {$time}");
-                }
-
-                if ($time <= 0) {
-                    throw new \RuntimeException("Time must be positive, got: {$time}");
-                }
+                $time = TimesheetHours::parse($editedData['time']);
 
                 // Get description
-                $description = $editedData['description'] ?? $timesheet->description;
-                if (empty(trim($description))) {
+                $description = isset($editedData['description'])
+                    ? $this->getText($editedData, 'description')
+                    : $timesheet->description;
+                if (trim($description) === '') {
                     throw new \RuntimeException('Description cannot be empty.');
                 }
 
-                // Get client description
-                $clientDescription = $editedData['clientDescription'] ?? $timesheet->clientDescription;
-                if ($clientDescription !== null && empty(trim($clientDescription))) {
+                // Get client description, null clears it like an empty text
+                $clientDescription = $timesheet->clientDescription;
+                if (array_key_exists('clientDescription', $editedData)) {
+                    $clientDescription = $editedData['clientDescription'] === null
+                        ? null
+                        : $this->getText($editedData, 'clientDescription');
+                }
+                if (trim($clientDescription ?? '') === '') {
                     $clientDescription = null;
                 }
-
-                // Preserve UUID, frameUuids, zebraId, and updatedAt
-                $uuid = Uuid::fromHex($timesheet->uuid);
-                $frameUuids = $timesheet->frameUuids;
-                $zebraId = $timesheet->zebraId;
-                $updatedAt = $timesheet->updatedAt;
 
                 // Get doNotSync flag (use edited value if provided, otherwise keep existing)
                 $doNotSync = $timesheet->doNotSync;
                 if (isset($editedData['doNotSync'])) {
-                    $doNotSync = (bool) $editedData['doNotSync'];
+                    $doNotSync = $this->getBoolean($editedData, 'doNotSync');
+                }
+
+                // The timesheet may have been pushed or got more frames while the editor was open. Without its new
+                // Zebra ID, the next push would create it a second time.
+                $currentTimesheet = $this->timesheetRepository->get($timesheet->uuid);
+                if ($currentTimesheet === null) {
+                    throw new \RuntimeException('The timesheet was deleted while the editor was open.');
                 }
 
                 // Recreate timesheet with edited data
-                $updatedTimesheet = TimesheetFactory::create(
+                $updatedTimesheet = TimesheetFactory::change(
+                    $timesheet->zebraId === null ? $currentTimesheet : $timesheet,
                     $activity,
                     $description,
                     $clientDescription,
@@ -334,10 +257,7 @@ class TimesheetEditCommand extends Command
                     $date,
                     $role,
                     $isIndividual,
-                    $frameUuids,
-                    $zebraId,
-                    $updatedAt,
-                    $uuid,
+                    $currentTimesheet->frameUuids,
                     $doNotSync
                 );
 
@@ -347,22 +267,75 @@ class TimesheetEditCommand extends Command
                 $io->writeln('<info>Timesheet updated successfully.</info>');
 
                 return Command::SUCCESS;
-            } catch (\JsonException $e) {
-                $io->writeln(
-                    '<error>Error while parsing inputted values: Invalid JSON: ' . $e->getMessage() . '</error>'
-                );
-                $this->pauseForUser($input, $io);
-                $text = $editedJson;
-            } catch (\RuntimeException $e) {
-                $io->writeln('<error>Error while parsing inputted values: ' . $e->getMessage() . '</error>');
-                $this->pauseForUser($input, $io);
-                $text = $editedJson;
-            } catch (\Exception $e) {
-                $io->writeln('<error>Error while parsing inputted values: ' . $e->getMessage() . '</error>');
-                $this->pauseForUser($input, $io);
+            } catch (\Throwable $e) {
+                // Whatever is wrong with the content, the user must get back to it
+                $io->writeln(sprintf(
+                    '<error>Error while parsing inputted values: %s%s</error>',
+                    $e instanceof \JsonException ? 'Invalid JSON: ' : '',
+                    PlainText::format($e->getMessage())
+                ));
+                // Without interaction nothing is asked. Symfony also switches it off when the input ends.
+                if (!$io->confirm('Would you like to edit again?', true) || !$input->isInteractive()) {
+                    $io->writeln('The timesheet was not changed.');
+                    return Command::FAILURE;
+                }
                 $text = $editedJson;
             }
         }
+    }
+
+    /**
+     * Get the activity from the edited JSON.
+     *
+     * @param array<string, mixed> $editedData
+     * @param TimesheetInterface $timesheet
+     * @param string $currentIdentifier The identifier that the editor showed
+     */
+    private function getEditedActivity(
+        array $editedData,
+        TimesheetInterface $timesheet,
+        string $currentIdentifier
+    ): ActivityInterface {
+        if (!isset($editedData['activity'])) {
+            return $timesheet->activity;
+        }
+
+        $identifier = $editedData['activity']['key']['id'] ?? null;
+        if (!is_string($identifier) && !is_int($identifier)) {
+            throw new \RuntimeException('The activity needs an alias or an ID.');
+        }
+        $identifier = (string) $identifier;
+        if ($identifier === $currentIdentifier) {
+            // An activity that does not exist anymore could not be found again
+            return $timesheet->activity;
+        }
+
+        $activity = $this->activityRepository->getByAlias($identifier);
+        if ($activity === null && ctype_digit($identifier)) {
+            $activity = $this->activityRepository->get(EntityKey::zebra($identifier));
+        }
+
+        return $activity ?? throw new \RuntimeException("Activity with alias or ID '{$identifier}' not found.");
+    }
+
+    /**
+     * @param array<string, mixed> $editedData
+     */
+    private function getText(array $editedData, string $field): string
+    {
+        return is_string($editedData[$field])
+            ? $editedData[$field]
+            : throw new \RuntimeException("{$field} must be a text.");
+    }
+
+    /**
+     * @param array<string, mixed> $editedData
+     */
+    private function getBoolean(array $editedData, string $field): bool
+    {
+        return is_bool($editedData[$field])
+            ? $editedData[$field]
+            : throw new \RuntimeException("{$field} must be true or false.");
     }
 
     /**
@@ -398,6 +371,9 @@ class TimesheetEditCommand extends Command
 
             if ($syncRemote) {
                 $timesheet = $this->syncFromZebra($timesheet, $io);
+                if ($timesheet === null) {
+                    return Command::FAILURE;
+                }
             }
         }
 
@@ -415,10 +391,21 @@ class TimesheetEditCommand extends Command
         if ($activityIdentifier !== null) {
             $newActivity = $this->resolveActivity($activityIdentifier, $io);
             if ($newActivity === null) {
-                $io->error("Activity '{$activityIdentifier}' not found.");
+                $io->error(PlainText::removeControlSequences("Activity '{$activityIdentifier}' not found."));
                 return Command::FAILURE;
             }
             $activity = $newActivity;
+            $isExactMatch = strcasecmp($activity->alias ?? '', $activityIdentifier) === 0
+                || $activity->entityKey->toString() === $activityIdentifier;
+            if (!$isExactMatch) {
+                $io->note(PlainText::removeControlSequences(sprintf(
+                    "'%s' is not an exact alias. Using activity %s (alias: %s, ID: %s).",
+                    $activityIdentifier,
+                    $activity->name,
+                    $activity->alias ?? '-',
+                    $activity->entityKey->toString()
+                )));
+            }
         }
 
         // Resolve description
@@ -434,7 +421,7 @@ class TimesheetEditCommand extends Command
         // Resolve client description (empty string clears it)
         $clientDescOption = $input->getOption('client-description');
         if ($clientDescOption !== null) {
-            $clientDescription = $clientDescOption === '' ? null : $clientDescOption;
+            $clientDescription = trim($clientDescOption) === '' ? null : $clientDescOption;
         }
 
         // Resolve isIndividual
@@ -459,7 +446,7 @@ class TimesheetEditCommand extends Command
                 $io->error('Role must be a numeric ID.');
                 return Command::FAILURE;
             }
-            $newRole = $this->validateAndGetRole((int) $roleOption, $io);
+            $newRole = $this->validateAndGetRole((int) $roleOption, $timesheet, $io);
             if ($newRole === null) {
                 return Command::FAILURE;
             }
@@ -480,19 +467,10 @@ class TimesheetEditCommand extends Command
         // Resolve time
         $timeOption = $input->getOption('time');
         if ($timeOption !== null) {
-            if (!is_numeric($timeOption)) {
-                $io->error("Time must be numeric, got: {$timeOption}");
-                return Command::FAILURE;
-            }
-            $time = (float) $timeOption;
-
-            $remainder = fmod($time * 100, 25);
-            if (abs($remainder) > 0.0001) {
-                $io->error("Time must be a multiple of 0.25, got: {$time}");
-                return Command::FAILURE;
-            }
-            if ($time <= 0) {
-                $io->error("Time must be positive, got: {$time}");
+            try {
+                $time = TimesheetHours::parse($timeOption);
+            } catch (\InvalidArgumentException $e) {
+                $io->error(PlainText::removeControlSequences($e->getMessage()));
                 return Command::FAILURE;
             }
         }
@@ -501,15 +479,9 @@ class TimesheetEditCommand extends Command
         $dateOption = $input->getOption('date');
         if ($dateOption !== null) {
             try {
-                if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateOption)) {
-                    $date = Carbon::parse($dateOption, 'Europe/Zurich')->startOfDay();
-                } else {
-                    $localTimezone = date_default_timezone_get();
-                    $localParsed = Carbon::parse($dateOption, $localTimezone);
-                    $date = $localParsed->setTimezone('Europe/Zurich')->startOfDay();
-                }
-            } catch (\Exception $e) {
-                $io->error("Invalid date format: {$dateOption}. Use YYYY-MM-DD format.");
+                $date = TimesheetDateHelper::parseDateString($dateOption);
+            } catch (\InvalidArgumentException $e) {
+                $io->error(PlainText::removeControlSequences($e->getMessage()));
                 return Command::FAILURE;
             }
         }
@@ -525,13 +497,8 @@ class TimesheetEditCommand extends Command
             $doNotSync = false;
         }
 
-        // Preserve UUID, frameUuids, zebraId, and updatedAt
-        $uuid = Uuid::fromHex($timesheet->uuid);
-        $frameUuids = $timesheet->frameUuids;
-        $zebraId = $timesheet->zebraId;
-        $updatedAt = $timesheet->updatedAt;
-
-        $updatedTimesheet = TimesheetFactory::create(
+        $updatedTimesheet = TimesheetFactory::change(
+            $timesheet,
             $activity,
             $description,
             $clientDescription,
@@ -539,10 +506,7 @@ class TimesheetEditCommand extends Command
             $date,
             $role,
             $isIndividual,
-            $frameUuids,
-            $zebraId,
-            $updatedAt,
-            $uuid,
+            $timesheet->frameUuids,
             $doNotSync
         );
 
@@ -552,42 +516,67 @@ class TimesheetEditCommand extends Command
     }
 
     /**
-     * Pull latest timesheet data from Zebra for a synced timesheet.
+     * Pull latest timesheet data from Zebra for a synced timesheet. Local changes are not replaced.
      *
      * @param TimesheetInterface $timesheet
      * @param SymfonyStyle $io
-     * @return TimesheetInterface The updated timesheet (or original on failure)
+     * @return TimesheetInterface|null The timesheet to edit, or null if both sides were changed
      */
-    private function syncFromZebra(TimesheetInterface $timesheet, SymfonyStyle $io): TimesheetInterface
+    private function syncFromZebra(TimesheetInterface $timesheet, SymfonyStyle $io): ?TimesheetInterface
+    {
+        $remoteTimesheet = $this->fetchFromZebra($timesheet, $io);
+        if ($remoteTimesheet === null) {
+            return $timesheet;
+        }
+
+        $state = TimesheetSyncState::determine($timesheet, $remoteTimesheet);
+        if ($state === TimesheetSyncState::Conflict) {
+            $io->error(sprintf(
+                'This timesheet was changed both locally and in Zebra. To use the version of Zebra, run ' .
+                '"zebra timesheet:pull %s --force" first. To edit the local version, use --no-sync-remote.',
+                $timesheet->uuid
+            ));
+            return null;
+        }
+        if ($state === TimesheetSyncState::LocalChanged) {
+            $io->writeln('<comment>Zebra has no newer version. The local changes are kept.</comment>');
+            return $timesheet;
+        }
+        if (
+            $state === TimesheetSyncState::UpToDate
+            && TimesheetComparison::getDifferences($timesheet, $remoteTimesheet) !== []
+        ) {
+            // Values that Zebra did not take over, such as the individual flag, stay as they are
+            $io->writeln('<info>Zebra has no newer version.</info>');
+            return $timesheet;
+        }
+
+        $updatedTimesheet = TimesheetFactory::fromZebra($remoteTimesheet, $timesheet);
+        $this->timesheetRepository->update($updatedTimesheet);
+        $io->writeln('<info>Timesheet synced from Zebra.</info>');
+
+        return $updatedTimesheet;
+    }
+
+    /**
+     * Fetch the entry of a timesheet, or explain why the local version is used.
+     */
+    private function fetchFromZebra(TimesheetInterface $timesheet, SymfonyStyle $io): ?TimesheetInterface
     {
         try {
-            $remoteTimesheet = $this->zebraTimesheetRepository->getByZebraId($timesheet->zebraId);
-            if ($remoteTimesheet !== null) {
-                $existingUuid = Uuid::fromHex($timesheet->uuid);
-                $updatedTimesheet = TimesheetFactory::create(
-                    $remoteTimesheet->activity,
-                    $remoteTimesheet->description,
-                    $remoteTimesheet->clientDescription,
-                    $remoteTimesheet->time,
-                    $remoteTimesheet->date,
-                    $remoteTimesheet->role,
-                    $remoteTimesheet->individualAction,
-                    $timesheet->frameUuids,
-                    $remoteTimesheet->zebraId,
-                    $remoteTimesheet->updatedAt,
-                    $existingUuid,
-                    $timesheet->doNotSync
-                );
-
-                $this->timesheetRepository->update($updatedTimesheet);
-                $io->writeln('<info>Timesheet synced from Zebra.</info>');
-                return $updatedTimesheet;
-            }
+            $remoteTimesheet = $this->zebraTimesheetRepository->getByZebraId((int) $timesheet->zebraId);
         } catch (\Exception $e) {
-            $io->warning('Failed to sync from Zebra: ' . $e->getMessage());
-            $io->writeln('Proceeding with local version...');
+            $io->warning(PlainText::removeControlSequences(
+                'Failed to sync from Zebra: ' . $e->getMessage() . ' Proceeding with local version.'
+            ));
+            return null;
         }
-        return $timesheet;
+
+        if ($remoteTimesheet === null) {
+            $io->warning('The entry does not exist in Zebra anymore. Proceeding with local version.');
+        }
+
+        return $remoteTimesheet;
     }
 
     /**
@@ -607,171 +596,62 @@ class TimesheetEditCommand extends Command
     }
 
     /**
-     * Resolve a timesheet by UUID.
+     * Ask whether to use the version of Zebra if the entry was changed there.
      *
-     * @param string|null $identifier Timesheet UUID
-     * @return TimesheetInterface|null
+     * @return TimesheetInterface The timesheet to edit
      */
-    private function resolveTimesheet(?string $identifier, SymfonyStyle $io): ?TimesheetInterface
-    {
-        if ($identifier === null) {
-            return null;
-        }
-
-        return $this->timesheetRepository->get($identifier);
-    }
-
-    /**
-     * Check sync status and prompt user if remote is newer.
-     *
-     * @param TimesheetInterface $timesheet
-     * @param SymfonyStyle $io
-     * @param InputInterface $input
-     * @return bool True if user wants to sync from Zebra
-     */
-    private function checkSyncStatus(TimesheetInterface $timesheet, SymfonyStyle $io, InputInterface $input): bool
+    private function offerSync(TimesheetInterface $timesheet, SymfonyStyle $io): TimesheetInterface
     {
         $io->writeln('<comment>This timesheet has been synced to Zebra (ID: ' . $timesheet->zebraId . ').</comment>');
         $io->writeln('<comment>The remote record may have been updated. Checking for updates...</comment>');
 
-        try {
-            // Fetch remote timesheet
-            $remoteTimesheet = $this->zebraTimesheetRepository->getByZebraId($timesheet->zebraId);
-            if ($remoteTimesheet === null) {
-                $io->warning('Could not fetch timesheet from Zebra. Proceeding with local version.');
-                return false;
-            }
-
-            // Get remote modified date (modified or lu_date) - both are in Europe/Zurich timezone
-            // Parse from API response directly to ensure we get the raw date string
-            // Note: fetchRawApiData returns the 'data' part of the API response, not the full response
-            $apiData = $this->zebraTimesheetRepository->fetchRawApiData($timesheet->zebraId);
-
-            // Check if we have valid data
-            if (empty($apiData)) {
-                $io->error('Invalid API response structure. Cannot determine remote modification date.');
-                if (!$input->isInteractive()) {
-                    return false;
-                }
-                $question = new ConfirmationQuestion(
-                    'Proceed with local version anyway? [y/N]: ',
-                    false
-                );
-                return !$io->askQuestion($question);
-            }
-
-            // fetchRawApiData returns the data part directly, so access fields at top level
-            $remoteModifiedStr = $apiData['modified'] ?? $apiData['lu_date'] ?? null;
-
-            if ($remoteModifiedStr === null || empty($remoteModifiedStr)) {
-                $io->error('Could not determine remote modification date from API response.');
-                $io->writeln('API response keys: ' . implode(', ', array_keys($apiData)));
-                if (!$input->isInteractive()) {
-                    return false;
-                }
-                $question = new ConfirmationQuestion(
-                    'Proceed with local version anyway? [y/N]: ',
-                    false
-                );
-                return !$io->askQuestion($question);
-            }
-
-            // Parse remote date from Europe/Zurich timezone and convert to UTC
-            try {
-                $remoteModified = Carbon::parse($remoteModifiedStr, 'Europe/Zurich')->utc();
-            } catch (\Exception $e) {
-                $io->error(sprintf(
-                    'Failed to parse remote modification date "%s": %s',
-                    $remoteModifiedStr,
-                    $e->getMessage()
-                ));
-                if (!$input->isInteractive()) {
-                    return false;
-                }
-                $question = new ConfirmationQuestion(
-                    'Proceed with local version anyway? [y/N]: ',
-                    false
-                );
-                return !$io->askQuestion($question);
-            }
-
-            // Compare with local updatedAt (already in UTC)
-            $localUpdatedAt = $timesheet->updatedAt;
-
-            if ($remoteModified->gt($localUpdatedAt)) {
-                $io->writeln('');
-                $io->writeln('<warning>The remote timesheet is newer than your local version.</warning>');
-                $io->writeln(sprintf(
-                    '  Local:  %s',
-                    $localUpdatedAt->format('Y-m-d H:i:s T')
-                ));
-                $io->writeln(sprintf(
-                    '  Remote: %s (converted from Europe/Zurich)',
-                    $remoteModified->format('Y-m-d H:i:s T')
-                ));
-                $io->writeln('');
-
-                $question = new ConfirmationQuestion(
-                    'Would you like to sync the data from Zebra before editing? [y/N]: ',
-                    false
-                );
-
-                return $io->askQuestion($question);
-            }
-
-            // Remote is not newer, proceed with local version
-            return false;
-        } catch (\Exception $e) {
-            $io->warning('Error checking sync status: ' . $e->getMessage());
-            $io->writeln('Proceeding with local version...');
-            return false;
+        $remoteTimesheet = $this->fetchFromZebra($timesheet, $io);
+        if ($remoteTimesheet === null) {
+            return $timesheet;
         }
+
+        $state = TimesheetSyncState::determine($timesheet, $remoteTimesheet);
+        if ($state !== TimesheetSyncState::RemoteChanged && $state !== TimesheetSyncState::Conflict) {
+            return $timesheet;
+        }
+
+        $io->writeln('');
+        $io->writeln('The entry in Zebra was changed since the last push or pull. Different values in Zebra:');
+        foreach (TimesheetComparison::getDifferences($timesheet, $remoteTimesheet) as $field => $value) {
+            $io->writeln(sprintf('  %s: %s', $field, PlainText::format($value)));
+        }
+        if ($state === TimesheetSyncState::Conflict) {
+            $io->writeln('The local timesheet may have changes as well. They are lost if you use the entry in Zebra.');
+        }
+
+        if (!$io->askQuestion(new ConfirmationQuestion('Use the entry in Zebra before editing? [y/N]: ', false))) {
+            return $timesheet;
+        }
+
+        $updatedTimesheet = TimesheetFactory::fromZebra($remoteTimesheet, $timesheet);
+        $this->timesheetRepository->update($updatedTimesheet);
+        $io->success('Timesheet synced from Zebra. Proceeding with edit...');
+
+        return $updatedTimesheet;
     }
 
     /**
-     * Pause and wait for user to press Enter.
-     *
-     * @param InputInterface $input
-     * @param SymfonyStyle $io
-     * @return void
-     */
-    private function pauseForUser(InputInterface $input, SymfonyStyle $io): void
-    {
-        $io->writeln('<comment>Press Enter to continue editing...</comment>');
-        // Only pause if input is interactive, STDIN is available, is a TTY, and not in test environment
-        // This prevents hanging in non-interactive environments and tests
-        // Check multiple conditions to ensure we don't block in test environments
-        $phpunitRunning = getenv('PHPUNIT_RUNNING');
-        $phpunitEnv = getenv('PHPUNIT');
-        $isTestEnvironment = ($phpunitRunning !== false && $phpunitRunning !== '') ||
-            ($phpunitEnv !== false && $phpunitEnv !== '') ||
-            class_exists(\PHPUnit\Framework\TestCase::class, false);
-
-        $shouldPause = $input->isInteractive() &&
-            !$isTestEnvironment &&
-            defined('STDIN') &&
-            is_resource(STDIN) &&
-            stream_isatty(STDIN);
-
-        if ($shouldPause) {
-            $line = fgets(STDIN);
-            // Consume the input even if empty (user just pressed Enter)
-            if ($line === false) {
-                // STDIN was closed, continue without blocking
-                return;
-            }
-        }
-    }
-
-    /**
-     * Validate that the current user has the given role and return it.
+     * Validate that the current user has the given role and return it. The timesheet can always keep its role.
      *
      * @param int $roleId
+     * @param TimesheetInterface $timesheet
      * @param SymfonyStyle $io
      * @return RoleInterface|null
      */
-    private function validateAndGetRole(int $roleId, SymfonyStyle $io): ?RoleInterface
-    {
+    private function validateAndGetRole(
+        int $roleId,
+        TimesheetInterface $timesheet,
+        SymfonyStyle $io
+    ): ?RoleInterface {
+        if ($roleId === $timesheet->roleId) {
+            return $timesheet->role;
+        }
+
         $user = $this->userRepository->getCurrentUser();
         if ($user === null) {
             $io->writeln(

@@ -292,7 +292,6 @@ class Application extends SymfonyApplication
         $this->addCommand(
             new TimesheetFromFramesCommand(
                 $this->frameRepository,
-                $this->reportService,
                 $this->timesheetRepository
             )
         );

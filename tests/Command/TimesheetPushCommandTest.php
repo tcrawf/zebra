@@ -16,6 +16,7 @@ use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Command\Autocompletion\TimesheetAutocompletion;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetFactory;
+use Tcrawf\Zebra\Timesheet\TimesheetPushResult;
 use Tcrawf\Zebra\Timesheet\TimesheetSyncServiceInterface;
 use Tcrawf\Zebra\Timesheet\ZebraTimesheetRepositoryInterface;
 
@@ -124,7 +125,7 @@ class TimesheetPushCommandTest extends TestCase
             ->expects($this->once())
             ->method('pushLocalToZebra')
             ->with($localTimesheet, null)
-            ->willReturn($remoteTimesheet);
+            ->willReturn(new TimesheetPushResult($remoteTimesheet));
 
         $this->commandTester->setInputs(['Confirm each', 'yes']);
         $this->commandTester->execute([]);
@@ -179,7 +180,7 @@ class TimesheetPushCommandTest extends TestCase
             ->expects($this->once())
             ->method('pushLocalToZebra')
             ->with($localTimesheet, null)
-            ->willReturn($remoteTimesheet);
+            ->willReturn(new TimesheetPushResult($remoteTimesheet));
 
         $this->commandTester->execute(['--force' => true]);
 
@@ -235,14 +236,14 @@ class TimesheetPushCommandTest extends TestCase
             ->with(12345)
             ->willReturn($remoteTimesheet);
 
+        $this->syncService->expects($this->never())->method('pushLocalToZebra');
         $this->commandTester->setInputs(['Confirm each', 'no']);
         $this->commandTester->execute([]);
 
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
+        $this->assertEquals(1, $this->commandTester->getStatusCode());
         $this->assertStringContainsString('Timesheets to be pushed', $this->commandTester->getDisplay());
-        $this->assertStringContainsString('Remote timesheet', $this->commandTester->getDisplay());
-        $this->assertStringContainsString('is newer', $this->commandTester->getDisplay());
-        $this->assertStringContainsString('Skipped', $this->commandTester->getDisplay());
+        $this->assertStringContainsString('Conflict', $this->commandTester->getDisplay());
+        $this->assertStringContainsString('Did not push 1 timesheet(s)', $this->commandTester->getDisplay());
     }
 
     public function testPushWithDateOption(): void
@@ -366,7 +367,10 @@ class TimesheetPushCommandTest extends TestCase
         $this->syncService
             ->expects($this->exactly(2))
             ->method('pushLocalToZebra')
-            ->willReturnOnConsecutiveCalls($remoteTimesheet1, $remoteTimesheet2);
+            ->willReturnOnConsecutiveCalls(
+                new TimesheetPushResult($remoteTimesheet1),
+                new TimesheetPushResult($remoteTimesheet2)
+            );
 
         $this->commandTester->setInputs(['Confirm all']);
         $this->commandTester->execute([]);
@@ -504,7 +508,7 @@ class TimesheetPushCommandTest extends TestCase
             ->expects($this->once())
             ->method('pushLocalToZebra')
             ->with($localTimesheet1, null)
-            ->willReturn($remoteTimesheet1);
+            ->willReturn(new TimesheetPushResult($remoteTimesheet1));
 
         $this->commandTester->setInputs(['Confirm each', 'yes', 'no']);
         $this->commandTester->execute([]);

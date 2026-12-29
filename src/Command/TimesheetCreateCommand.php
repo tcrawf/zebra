@@ -21,6 +21,7 @@ use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetDateHelper;
 use Tcrawf\Zebra\Timesheet\TimesheetFactory;
+use Tcrawf\Zebra\Timesheet\TimesheetHours;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 
 class TimesheetCreateCommand extends Command
@@ -52,7 +53,7 @@ class TimesheetCreateCommand extends Command
             ->addArgument(
                 'time',
                 InputArgument::REQUIRED,
-                'Time in hours (must be multiple of 0.25, e.g., 0.25, 0.5, 1.0, 1.25)'
+                'Time in hours (multiple of 0.25, at most 24, e.g. 0.25, 1.5 or 1,5)'
             )
             ->addOption(
                 'date',
@@ -88,34 +89,24 @@ class TimesheetCreateCommand extends Command
 
         // Resolve activity
         $activityIdentifier = $input->getArgument('activity');
-        $activity = $this->resolveActivity($activityIdentifier, $io);
+        try {
+            $activity = $this->resolveActivity($activityIdentifier, $io, $input->isInteractive());
+        } catch (\RuntimeException $e) {
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
+            return Command::FAILURE;
+        }
 
         if ($activity === null) {
-            $io->error("Activity '{$activityIdentifier}' not found");
+            $io->error(PlainText::removeControlSequences("Activity '{$activityIdentifier}' not found"));
             return Command::FAILURE;
         }
 
-        // Parse date using centralized helper
+        // Parse date and time using centralized helpers
         try {
             $date = TimesheetDateHelper::parseDateInput($input);
+            $time = TimesheetHours::parse($input->getArgument('time'));
         } catch (\InvalidArgumentException $e) {
-            $io->error($e->getMessage());
-            return Command::FAILURE;
-        }
-
-        // Parse time
-        $timeStr = $input->getArgument('time');
-        $time = (float) $timeStr;
-
-        // Validate time is a multiple of 0.25
-        $remainder = fmod($time * 100, 25);
-        if (abs($remainder) > 0.0001) {
-            $io->error("Time must be a multiple of 0.25, got: {$time}");
-            return Command::FAILURE;
-        }
-
-        if ($time <= 0) {
-            $io->error("Time must be positive, got: {$time}");
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
 
@@ -162,24 +153,24 @@ class TimesheetCreateCommand extends Command
 
             $io->success('Timesheet created successfully');
             $io->writeln("<info>UUID: {$timesheet->uuid}</info>");
-            $io->writeln("<info>Activity: {$timesheet->activity->name}</info>");
+            $io->writeln("<info>Activity: " . PlainText::format($timesheet->activity->name) . '</info>');
             $io->writeln("<info>Project: {$timesheet->activity->projectEntityKey->toString()}</info>");
             $io->writeln("<info>Date: {$date->format('Y-m-d')}</info>");
             $io->writeln("<info>Time: {$time} hours</info>");
-            $io->writeln("<info>Description: {$description}</info>");
+            $io->writeln("<info>Description: " . PlainText::format($description) . '</info>');
             if ($clientDescription !== null) {
-                $io->writeln("<info>Client Description: {$clientDescription}</info>");
+                $io->writeln('<info>Client Description: ' . PlainText::format($clientDescription) . '</info>');
             }
             if ($isIndividual) {
                 $io->writeln("<info>Type: Individual Action</info>");
             } else {
-                $io->writeln("<info>Role: {$role->name}</info>");
+                $io->writeln('<info>Role: ' . PlainText::format($role->name) . '</info>');
             }
             $io->writeln("<info>Status: Local (not yet synced to Zebra)</info>");
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error(PlainText::removeControlSequences('An error occurred: ' . $e->getMessage()));
             return Command::FAILURE;
         }
     }
@@ -189,9 +180,11 @@ class TimesheetCreateCommand extends Command
      *
      * @param string $identifier Activity alias, ID, or search string
      * @param SymfonyStyle $io
+     * @param bool $isInteractive
      * @return ActivityInterface|null
+     * @throws \RuntimeException If the choice was declined, or cannot be made without a question
      */
-    private function resolveActivity(string $identifier, SymfonyStyle $io): ?ActivityInterface
+    private function resolveActivity(string $identifier, SymfonyStyle $io, bool $isInteractive): ?ActivityInterface
     {
         // First, try to find by exact activity alias match
         $activity = $this->activityRepository->getByAlias($identifier);
@@ -217,6 +210,7 @@ class TimesheetCreateCommand extends Command
         }
 
         if (count($activityMatches) === 1) {
+            $this->confirmPartialMatch($identifier, $activityMatches[0], $io, $isInteractive);
             return $activityMatches[0];
         }
 
@@ -225,24 +219,70 @@ class TimesheetCreateCommand extends Command
         $activityMap = [];
 
         foreach ($activityMatches as $activity) {
-            $displayParts = [];
-            $displayParts[] = $activity->name;
-            if ($activity->alias !== null) {
-                $displayParts[] = "(alias: {$activity->alias})";
-            }
-
-            $displayName = implode(' - ', $displayParts);
+            $displayName = PlainText::format(sprintf(
+                '%s (alias: %s, ID: %s)',
+                $activity->name,
+                $activity->alias ?? '-',
+                $activity->entityKey->toString()
+            ));
             $activityOptions[] = $displayName;
             $activityMap[$displayName] = $activity;
         }
 
+        if (!$isInteractive) {
+            throw new \RuntimeException(sprintf(
+                "Multiple activities found matching '%s'. Use the exact alias or the ID of one of them: %s",
+                $identifier,
+                implode(', ', array_map(
+                    static fn(ActivityInterface $activity): string => sprintf(
+                        '%s (ID: %s)',
+                        $activity->alias ?? $activity->name,
+                        $activity->entityKey->toString()
+                    ),
+                    $activityMatches
+                ))
+            ));
+        }
+
         $question = new ChoiceQuestion(
-            "Multiple activities found matching '{$identifier}'. Please select one:",
+            sprintf("Multiple activities found matching '%s'. Please select one:", PlainText::format($identifier)),
             $activityOptions
         );
         $selectedOption = $io->askQuestion($question);
 
         return $activityMap[$selectedOption] ?? null;
+    }
+
+    /**
+     * An activity that only contains the search text may not be the one the user means.
+     *
+     * @throws \RuntimeException If the user declines
+     */
+    private function confirmPartialMatch(
+        string $identifier,
+        ActivityInterface $activity,
+        SymfonyStyle $io,
+        bool $isInteractive
+    ): void {
+        if (strcasecmp($activity->alias ?? '', $identifier) === 0) {
+            return;
+        }
+
+        $match = sprintf(
+            "No activity has the exact alias '%s'. The only match is %s (alias: %s, ID: %s).",
+            $identifier,
+            $activity->name,
+            $activity->alias ?? '-',
+            $activity->entityKey->toString()
+        );
+        if (!$isInteractive) {
+            $io->note(PlainText::removeControlSequences($match . ' It is used.'));
+            return;
+        }
+
+        if (!$io->confirm(PlainText::format($match) . ' Use it?', false)) {
+            throw new \RuntimeException('No timesheet was created. Use the exact alias or the ID of the activity.');
+        }
     }
 
     /**
@@ -278,7 +318,7 @@ class TimesheetCreateCommand extends Command
                 $io->error('No default role configured. Please provide --role or set a default role.');
                 return null;
             }
-            $io->info("Using default role: {$role->name}");
+            $io->info(PlainText::removeControlSequences("Using default role: {$role->name}"));
             return $role;
         }
 
@@ -296,7 +336,9 @@ class TimesheetCreateCommand extends Command
                     return $role;
                 }
             }
-            $io->error("Role with ID '{$roleIdentifier}' not found for current user.");
+            $io->error(PlainText::removeControlSequences(
+                "Role with ID '{$roleIdentifier}' not found for current user."
+            ));
             return null;
         }
 
@@ -304,7 +346,7 @@ class TimesheetCreateCommand extends Command
         $matchingRoles = $user->findAllRolesByName($roleIdentifier);
 
         if (empty($matchingRoles)) {
-            $io->error("No role found matching '{$roleIdentifier}'.");
+            $io->error(PlainText::removeControlSequences("No role found matching '{$roleIdentifier}'."));
             return null;
         }
 
@@ -313,20 +355,28 @@ class TimesheetCreateCommand extends Command
         }
 
         // Multiple matches, ask user to choose
-        $roleNames = array_map(static fn(RoleInterface $role): string => $role->name, $matchingRoles);
-        $question = new ChoiceQuestion(
-            "Multiple roles found matching '{$roleIdentifier}'. Please select one:",
-            $roleNames
-        );
-        $selectedRoleName = $io->askQuestion($question);
-
-        foreach ($matchingRoles as $role) {
-            if ($role->name === $selectedRoleName) {
-                return $role;
-            }
+        $roles = [];
+        foreach ($matchingRoles as $matchingRole) {
+            $roles[PlainText::format("{$matchingRole->name} (ID: {$matchingRole->id})")] = $matchingRole;
+        }
+        if (!$input->isInteractive()) {
+            $io->error(PlainText::removeControlSequences(sprintf(
+                "Multiple roles found matching '%s'. Use the ID of one of them: %s",
+                $roleIdentifier,
+                implode(', ', array_map(
+                    static fn(RoleInterface $role): string => "{$role->name} (ID: {$role->id})",
+                    $matchingRoles
+                ))
+            )));
+            return null;
         }
 
-        return null;
+        $question = new ChoiceQuestion(
+            sprintf("Multiple roles found matching '%s'. Please select one:", PlainText::format($roleIdentifier)),
+            array_keys($roles)
+        );
+
+        return $roles[$io->askQuestion($question)] ?? null;
     }
 
     public function complete(CompletionInput $input, CompletionSuggestions $suggestions): void
