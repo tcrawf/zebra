@@ -61,7 +61,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: runtime
-          key: php-runtime-${{ matrix.asset }}-${{ env.PHP_VERSION }}-${{ env.SPC_VERSION }}-${{ matrix.extensions }}
+          # This file contains the versions, the extensions and the build commands
+          key: php-runtime-${{ matrix.asset }}-${{ hashFiles('.github/workflows/standalone.yml') }}
 
       - name: Build PHP runtime
         if: steps.runtime.outputs.cache-hit != 'true'
