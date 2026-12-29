@@ -154,6 +154,20 @@ jobs:
           cmp "$installed" "dist/$ASSET"
           "$installed" list --version
 
+      # Windows ignores the case, but the PHP runtime needs the exact path: see scripts/phar-stub.php
+      - name: Test other spelling of the path
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          ASSET: ${{ matrix.asset }}
+          TZ: Europe/Zurich
+        run: |
+          for %%I in ("dist\%ASSET%") do set "ZEBRA=%%~fI"
+          set "ZEBRA=%ZEBRA:zebra-windows=ZEBRA-Windows%"
+          "%ZEBRA%" list --version || exit /b 1
+          "%ZEBRA%" no-such-command && exit /b 1
+          exit /b 0
+
       - name: Test self-update
         env:
           ASSET: ${{ matrix.asset }}

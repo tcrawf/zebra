@@ -1,5 +1,4 @@
 {
-    "alias": "zebra",
     "main": "bin/zebra",
     "output": "build/zebra",
     "directories": [
@@ -22,10 +21,7 @@
         }
     ],
     "compression": "GZ",
-    "banner": [
-        "Time Tracker CLI Tool",
-        ""
-    ],
+    "stub": "scripts/phar-stub.php",
     "exclude-composer-files": false,
     "force-autodiscovery": true
 }
