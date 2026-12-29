@@ -15,24 +15,24 @@ use Symfony\Component\Console\Completion\CompletionSuggestions;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Command\Autocompletion\ActivityOrProjectAutocompletion;
-use Tcrawf\Zebra\Command\Trait\ActivityResolutionTrait;
-use Tcrawf\Zebra\Command\Trait\ArgumentParsingTrait;
+use Tcrawf\Zebra\Command\PlainText;
+use Tcrawf\Zebra\Command\Trait\ErrorOutputTrait;
 use Tcrawf\Zebra\Command\Trait\RoleResolutionTrait;
+use Tcrawf\Zebra\Command\Trait\StoppedFrameTrait;
+use Tcrawf\Zebra\Command\Trait\TrackingInputTrait;
 use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
 use Tcrawf\Zebra\Exception\FrameAlreadyStartedException;
-use Tcrawf\Zebra\Exception\InvalidTimeException;
-use Tcrawf\Zebra\Frame\FrameFormatter;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
-use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Track\TrackInterface;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 
 class StartCommand extends Command
 {
-    use ArgumentParsingTrait;
-    use ActivityResolutionTrait;
+    use TrackingInputTrait;
     use RoleResolutionTrait;
+    use StoppedFrameTrait;
+    use ErrorOutputTrait;
 
     public function __construct(
         private readonly TrackInterface $track,
@@ -71,6 +71,7 @@ class StartCommand extends Command
             )
             ->addOption('no-gap', null, InputOption::VALUE_NONE, 'Start immediately after previous frame ends')
             ->addOption('at', null, InputOption::VALUE_OPTIONAL, 'Start time (ISO 8601 format)')
+            ->addOption('stop', null, InputOption::VALUE_NONE, 'Stop the running frame when the new one starts')
             ->addOption('activity', 'a', InputOption::VALUE_REQUIRED, 'Activity alias or ID');
     }
 
@@ -78,81 +79,19 @@ class StartCommand extends Command
     {
         $io = new SymfonyStyle($input, $output);
 
-        // Check if a frame is already started before prompting for activity
-        $currentFrame = $this->track->getCurrent();
-        if ($currentFrame !== null) {
-            // Convert start time to system timezone for display
-            $startTimeLocal = FrameFormatter::formatStart($currentFrame);
-            $message = sprintf(
-                'A frame is already started. Stop or cancel the current frame before starting a new one. ' .
-                'Current frame: UUID=%s, Start=%s, Activity=%s, Role=%s',
-                $currentFrame->uuid,
-                $startTimeLocal->toIso8601String(),
-                $currentFrame->activity->name,
-                $currentFrame->isIndividual
-                    ? 'Individual'
-                    : ($currentFrame->role !== null ? $currentFrame->role->name : 'No role')
-            );
-            $io->writeln("<fg=red>{$message}</fg=red>");
-            return Command::FAILURE;
-        }
-
-        // Parse arguments to handle +description syntax
-        $parsed = $this->parseActivityArguments($input);
-        $activityIdentifier = $parsed['activity'];
-        $descriptionFromPlus = $parsed['description'];
-
-        // Use description from + syntax if provided, otherwise use option
-        $description = $descriptionFromPlus ?? $input->getOption('description');
-
-        // Fall back to --activity option if positional argument was not provided
-        if ($activityIdentifier === null) {
-            $activityOption = $input->getOption('activity');
-            if ($activityOption !== null) {
-                $activityIdentifier = $activityOption;
-            }
-        }
-
-        // If no activity found, try to find last activity for issue keys in description
-        $activity = null;
-        if ($activityIdentifier === null) {
-            $issueKeys = IssueKeyExtractor::extract($description ?? '');
-            if (!empty($issueKeys)) {
-                $activity = $this->frameRepository->getLastActivityForIssueKeys($issueKeys);
-                if ($activity !== null) {
-                    // Found last activity for these issue keys, use it automatically
-                    // No need to resolve further
-                }
-            }
-
-            // If still no activity found, prompt for activity search (only in interactive mode)
-            if ($activity === null) {
-                if ($input->isInteractive()) {
-                    // Prompt user to search for activity - resolveActivity will show search menu if multiple matches
-                    $searchTerm = $io->ask('No activity specified. Search for activity', '');
-                    if (empty($searchTerm)) {
-                        $io->writeln('<fg=red>Activity is required</fg=red>');
-                        return Command::FAILURE;
-                    }
-                    $activityIdentifier = $searchTerm;
-                } else {
-                    $io->writeln('<fg=red>Activity is required</fg=red>');
-                    return Command::FAILURE;
-                }
-            }
-        }
-
-        // Resolve activity if we don't have one yet (either from identifier or from last activity lookup)
-        // resolveActivity will show a search menu if multiple matches are found
-        if ($activity === null) {
-            $activity = $this->resolveActivity($activityIdentifier, $io);
-            if ($activity === null) {
-                $io->writeln("<fg=red>Activity '{$activityIdentifier}' not found</fg=red>");
-                return Command::FAILURE;
-            }
-        }
-
         try {
+            // Check if a frame is already started before prompting for activity
+            $runningFrame = $this->track->getCurrent();
+            $shouldStop = $input->getOption('stop') === true;
+            if ($runningFrame !== null && !$shouldStop) {
+                throw FrameAlreadyStartedException::with($runningFrame);
+            }
+
+            ['activity' => $activity, 'description' => $description] = $this->resolveActivityAndDescription(
+                $input,
+                $io
+            );
+
             $gap = !$input->getOption('no-gap');
             $startAt = null;
             if ($input->getOption('at') !== null) {
@@ -162,32 +101,26 @@ class StartCommand extends Command
             $isIndividual = $input->getOption('individual') === true;
             $role = $isIndividual ? null : $this->resolveRole($input, $io, $activity);
 
-            // Assert ActivityInterface is Activity for Track methods
-            if (!($activity instanceof \Tcrawf\Zebra\Activity\Activity)) {
-                throw new \RuntimeException('Activity must be an instance of Activity');
-            }
+            $frame = $this->track->start($activity, $description, $startAt, $gap, $isIndividual, $role, $shouldStop);
 
-            $frame = $this->track->start($activity, $description, $startAt, $gap, $isIndividual, $role);
+            $stoppedFrame = $runningFrame !== null ? $this->frameRepository->get($runningFrame->uuid) : null;
+            if ($stoppedFrame !== null) {
+                $this->writeStoppedFrame($io, $stoppedFrame);
+            }
 
             $io->writeln('<info>Frame started successfully</info>');
             $io->writeln("<info>UUID: {$frame->uuid}</info>");
-            $io->writeln("<info>Activity: {$frame->activity->name}</info>");
+            $io->writeln('<info>Activity: ' . PlainText::format($frame->activity->name) . '</info>');
             if ($frame->isIndividual) {
                 $io->writeln("<info>Type: Individual</info>");
             } else {
-                $io->writeln("<info>Role: {$frame->role->name}</info>");
+                $io->writeln('<info>Role: ' . PlainText::format($frame->role->name) . '</info>');
             }
-            $io->writeln("<info>Description: {$frame->description}</info>");
+            $io->writeln('<info>Description: ' . PlainText::format($frame->description) . '</info>');
 
             return Command::SUCCESS;
-        } catch (FrameAlreadyStartedException $e) {
-            $io->writeln("<fg=red>{$e->getMessage()}</fg=red>");
-            return Command::FAILURE;
-        } catch (InvalidTimeException $e) {
-            $io->writeln("<fg=red>{$e->getMessage()}</fg=red>");
-            return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->writeln('<fg=red>An error occurred: ' . $e->getMessage() . '</fg=red>');
+            $this->writeException($io, $e);
             return Command::FAILURE;
         }
     }

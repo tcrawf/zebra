@@ -184,7 +184,7 @@ class Application extends SymfonyApplication
                 $this->activityOrProjectAutocompletion
             )
         );
-        $this->addCommand(new StopCommand($this->track));
+        $this->addCommand(new StopCommand($this->track, $this->frameRepository));
         $this->addCommand(new StatusCommand($this->track, $this->timezoneFormatter, $this->projectRepository));
         $this->addCommand(new CancelCommand($this->track));
         $this->addCommand(
@@ -192,7 +192,9 @@ class Application extends SymfonyApplication
                 $this->track,
                 $this->frameRepository,
                 $this->frameAutocompletion,
-                $this->timezoneFormatter
+                $this->timezoneFormatter,
+                $this->userRepository,
+                $this->configStorage
             )
         );
         $this->addCommand(

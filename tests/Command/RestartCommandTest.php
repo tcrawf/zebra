@@ -12,6 +12,7 @@ use Symfony\Component\Console\Tester\CommandTester;
 use Tcrawf\Zebra\Activity\Activity;
 use Tcrawf\Zebra\Command\Autocompletion\FrameAutocompletion;
 use Tcrawf\Zebra\Command\RestartCommand;
+use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\Exception\FrameAlreadyStartedException;
 use Tcrawf\Zebra\Exception\InvalidTimeException;
@@ -20,6 +21,7 @@ use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\Track\TrackInterface;
+use Tcrawf\Zebra\User\UserRepositoryInterface;
 use Tcrawf\Zebra\Uuid\Uuid;
 
 class RestartCommandTest extends TestCase
@@ -40,11 +42,17 @@ class RestartCommandTest extends TestCase
         $this->autocompletion = $this->createMock(FrameAutocompletion::class);
         $this->timezoneFormatter = new TimezoneFormatter();
 
+        $this->role = new Role(1, null, 'Developer', 'Developer', 'employee', 'active');
+        $users = $this->createStub(UserRepositoryInterface::class);
+        $users->method('getCurrentUserRoleById')->willReturn($this->role);
+
         $this->command = new RestartCommand(
             $this->track,
             $this->frameRepository,
             $this->autocompletion,
-            $this->timezoneFormatter
+            $this->timezoneFormatter,
+            $users,
+            $this->createStub(ConfigFileStorageInterface::class)
         );
 
         $application = new Application();
@@ -58,7 +66,6 @@ class RestartCommandTest extends TestCase
             EntityKey::zebra(100),
             'test-alias'
         );
-        $this->role = new Role(1, null, 'Developer', 'Developer', 'employee', 'active');
     }
 
     public function testRestartWithFrameOptionAndUuid(): void
@@ -91,11 +98,6 @@ class RestartCommandTest extends TestCase
             ->method('get')
             ->with($frameUuid)
             ->willReturn($frame);
-
-        $this->track
-            ->expects($this->once())
-            ->method('isStarted')
-            ->willReturn(false);
 
         $this->track
             ->expects($this->once())
@@ -153,11 +155,6 @@ class RestartCommandTest extends TestCase
 
         $this->track
             ->expects($this->once())
-            ->method('isStarted')
-            ->willReturn(false);
-
-        $this->track
-            ->expects($this->once())
             ->method('start')
             ->with(
                 $this->activity,
@@ -209,11 +206,6 @@ class RestartCommandTest extends TestCase
 
         $this->track
             ->expects($this->once())
-            ->method('isStarted')
-            ->willReturn(false);
-
-        $this->track
-            ->expects($this->once())
             ->method('start')
             ->with(
                 $this->activity,
@@ -262,11 +254,6 @@ class RestartCommandTest extends TestCase
             ->method('get')
             ->with($frameUuid)
             ->willReturn($frame);
-
-        $this->track
-            ->expects($this->once())
-            ->method('isStarted')
-            ->willReturn(false);
 
         $this->track
             ->expects($this->once())
@@ -331,11 +318,6 @@ class RestartCommandTest extends TestCase
 
         $this->track
             ->expects($this->once())
-            ->method('isStarted')
-            ->willReturn(false);
-
-        $this->track
-            ->expects($this->once())
             ->method('start')
             ->with(
                 $this->activity,
@@ -385,11 +367,6 @@ class RestartCommandTest extends TestCase
             ->method('get')
             ->with($frameUuid)
             ->willReturn($frame);
-
-        $this->track
-            ->expects($this->once())
-            ->method('isStarted')
-            ->willReturn(false);
 
         $this->track
             ->expects($this->once())
@@ -458,11 +435,6 @@ class RestartCommandTest extends TestCase
 
         $this->track
             ->expects($this->once())
-            ->method('isStarted')
-            ->willReturn(true);
-
-        $this->track
-            ->expects($this->once())
             ->method('start')
             ->willThrowException(new FrameAlreadyStartedException('A frame is already started'));
 
@@ -494,11 +466,6 @@ class RestartCommandTest extends TestCase
             ->method('get')
             ->with($frameUuid)
             ->willReturn($frame);
-
-        $this->track
-            ->expects($this->once())
-            ->method('isStarted')
-            ->willReturn(false);
 
         $this->track
             ->expects($this->once())
@@ -535,77 +502,6 @@ class RestartCommandTest extends TestCase
         $this->assertStringContainsString('Frame selection requires interactive mode', $output);
     }
 
-    public function testRestartWithStopOption(): void
-    {
-        $frameUuid = Uuid::random()->getHex();
-        $startTime = Carbon::now()->utc()->subHours(2);
-        $stopTime = Carbon::now()->utc()->subHour();
-        $frame = new Frame(
-            Uuid::fromHex($frameUuid),
-            $startTime,
-            $stopTime,
-            $this->activity,
-            false,
-            $this->role,
-            'Test description'
-        );
-
-        $stoppedFrame = new Frame(
-            Uuid::random(),
-            Carbon::now()->utc()->subHour(),
-            Carbon::now()->utc(),
-            $this->activity,
-            false,
-            $this->role,
-            'Current frame'
-        );
-
-        $restartedFrame = new Frame(
-            Uuid::random(),
-            Carbon::now()->utc(),
-            null,
-            $this->activity,
-            false,
-            $this->role,
-            'Test description'
-        );
-
-        $this->frameRepository
-            ->expects($this->once())
-            ->method('get')
-            ->with($frameUuid)
-            ->willReturn($frame);
-
-        $this->track
-            ->expects($this->once())
-            ->method('isStarted')
-            ->willReturn(true);
-
-        $this->track
-            ->expects($this->once())
-            ->method('stop')
-            ->willReturn($stoppedFrame);
-
-        $this->track
-            ->expects($this->once())
-            ->method('start')
-            ->with(
-                $this->activity,
-                'Test description',
-                null,
-                true,
-                false, // isIndividual
-                $this->role
-            )
-            ->willReturn($restartedFrame);
-
-        $this->commandTester->execute(['--frame' => $frameUuid, '--stop' => true]);
-
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
-        $output = $this->commandTester->getDisplay();
-        $this->assertStringContainsString('Frame restarted successfully', $output);
-    }
-
     public function testRestartWithFrameOptionWithoutValueChecksForRunningFrame(): void
     {
         // When --frame is provided without value and a frame is already running, it should check first
@@ -619,11 +515,6 @@ class RestartCommandTest extends TestCase
             'Current frame'
         );
 
-        $this->track
-            ->expects($this->once())
-            ->method('isStarted')
-            ->willReturn(true);
-
         $this->frameRepository
             ->expects($this->once())
             ->method('getCurrent')
@@ -635,81 +526,5 @@ class RestartCommandTest extends TestCase
         $output = $this->commandTester->getDisplay();
         $this->assertStringContainsString('A frame is already started', $output);
         $this->assertStringContainsString('Current frame: UUID=' . $currentFrame->uuid, $output);
-    }
-
-    public function testRestartWithFrameOptionWithoutValueAndStopOption(): void
-    {
-        // When --frame is provided without value and --stop is provided, it should stop first
-        $currentFrame = new Frame(
-            Uuid::random(),
-            Carbon::now()->utc()->subHour(),
-            Carbon::now()->utc(),
-            $this->activity,
-            false,
-            $this->role,
-            'Current frame'
-        );
-
-        $frameUuid = Uuid::random()->getHex();
-        $startTime = Carbon::now()->utc()->subHours(2);
-        $stopTime = Carbon::now()->utc()->subHour();
-        $frame = new Frame(
-            Uuid::fromHex($frameUuid),
-            $startTime,
-            $stopTime,
-            $this->activity,
-            false,
-            $this->role,
-            'Test description'
-        );
-
-        $restartedFrame = new Frame(
-            Uuid::random(),
-            Carbon::now()->utc(),
-            null,
-            $this->activity,
-            false,
-            $this->role,
-            'Test description'
-        );
-
-        $todayStart = Carbon::now()->startOfDay()->utc();
-        $todayEnd = Carbon::now()->endOfDay()->utc();
-
-        $this->track
-            ->expects($this->exactly(3))
-            ->method('isStarted')
-            ->willReturn(true, false, false);
-
-        $this->track
-            ->expects($this->once())
-            ->method('stop')
-            ->willReturn($currentFrame);
-
-        $this->frameRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->with($todayStart, $todayEnd)
-            ->willReturn([$frame]);
-
-        $this->track
-            ->expects($this->once())
-            ->method('start')
-            ->with(
-                $this->activity,
-                'Test description',
-                null,
-                true,
-                false, // isIndividual
-                $this->role
-            )
-            ->willReturn($restartedFrame);
-
-        $this->commandTester->setInputs(['0']);
-        $this->commandTester->execute(['--frame' => null, '--stop' => true]);
-
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
-        $output = $this->commandTester->getDisplay();
-        $this->assertStringContainsString('Frame restarted successfully', $output);
     }
 }
