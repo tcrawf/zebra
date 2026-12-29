@@ -10,7 +10,7 @@ namespace Tcrawf\Zebra\Backup;
  */
 final readonly class TimesheetLinks
 {
-    /** @var array<array-key, mixed> The timesheets of the backup, with the Zebra IDs that are known now */
+    /** @var array<array-key, mixed> The timesheets of the backup, with the current Zebra IDs and sync flags */
     public array $restored;
     /** @var list<array<string, mixed>> Timesheets that exist in Zebra, but not in the backup */
     public array $onlyInZebra;
@@ -25,10 +25,12 @@ final readonly class TimesheetLinks
     {
         $current = array_filter($current, is_array(...));
 
-        foreach ($backup as $uuid => $timesheet) {
-            $zebraId = $current[$uuid]['zebraId'] ?? null;
-            if ($zebraId !== null) {
-                $backup[$uuid]['zebraId'] = $zebraId;
+        foreach (array_keys($backup) as $uuid) {
+            // A timesheet marked "do not sync" since the backup must not be pushed either
+            foreach (['zebraId', 'doNotSync'] as $field) {
+                if (isset($current[$uuid][$field])) {
+                    $backup[$uuid][$field] = $current[$uuid][$field];
+                }
             }
         }
         $this->restored = $backup;
