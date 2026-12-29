@@ -16,12 +16,9 @@
                 "tests",
                 "docs",
                 "examples",
-                "humbug/php-scoper"
+                "bin"
             ]
         }
-    ],
-    "blacklist": [
-        "vendor/humbug/php-scoper"
     ],
     "compression": "GZ",
     "banner": [
