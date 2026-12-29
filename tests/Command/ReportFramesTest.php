@@ -143,7 +143,9 @@ class ReportFramesTest extends TestCase
             $this->runCommand('report', ['--current' => true])->getDisplay()
         );
 
-        $this->assertSame(6300 + 5400, $this->getJson('aggregate', ['--current' => true])[0]['time']);
+        $aggregate = $this->getJson('aggregate', ['--current' => true])[0];
+        $this->assertSame(6300 + 5400, $aggregate['time']);
+        $this->assertNull(array_column($aggregate['frames'], 'stop', 'uuid')['cccccccc']);
         $this->assertStringContainsString(
             '1h 30m (running)',
             $this->runCommand('aggregate', ['--current' => true])->getDisplay()

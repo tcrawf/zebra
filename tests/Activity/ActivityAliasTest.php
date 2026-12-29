@@ -23,6 +23,7 @@ class ActivityAliasTest extends TestCase
     {
         $this->setUpRepositories(['1' => ['id' => 1, 'name' => 'Website', 'status' => 1, 'activities' => [
             ['id' => 201, 'name' => 'Coding', 'alias' => 'zdev'],
+            ['id' => 202, 'name' => 'Übung', 'alias' => 'über'],
         ]]]);
         $this->project = $this->projects->create('Local', '');
     }
@@ -104,5 +105,16 @@ class ActivityAliasTest extends TestCase
         $this->assertStringNotContainsString('Alias:', $tester->getDisplay());
         $this->resetLocalProjects();
         $this->assertNull($this->activities->get($activity->entityKey)?->alias);
+    }
+
+    public function testActivitiesWithUmlautsAreFoundInTheOtherCase(): void
+    {
+        $this->activities->create('Änderung', '', $this->project->entityKey, 'äd');
+        $getNames = static fn(array $activities): array => array_column($activities, 'name');
+
+        $this->assertSame(['Übung'], $getNames($this->activities->searchByNameOrAlias('übung')));
+        $this->assertSame(['Übung'], $getNames($this->activities->searchByAlias('ÜBER')));
+        $this->assertSame(['Änderung'], $getNames($this->activities->searchByNameOrAlias('ÄNDER')));
+        $this->assertSame(['Änderung'], $getNames($this->activities->searchByAlias('ÄD')));
     }
 }
