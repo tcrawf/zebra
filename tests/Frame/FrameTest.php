@@ -6,6 +6,7 @@ namespace Tcrawf\Zebra\Tests\Frame;
 
 use Carbon\Carbon;
 use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Tcrawf\Zebra\Activity\Activity;
 use Tcrawf\Zebra\EntityKey\EntityKey;
@@ -84,6 +85,36 @@ class FrameTest extends TestCase
         $duration = $frame->getDuration();
         $this->assertNotNull($duration);
         $this->assertGreaterThanOrEqual(7200, $duration); // At least 2 hours in seconds
+    }
+
+    #[DataProvider('durationProvider')]
+    public function testGetDurationInWholeSeconds(string $start, string $stop, int $expected): void
+    {
+        $frame = new Frame(
+            Uuid::random(),
+            Carbon::parse($start, 'Europe/Zurich'),
+            Carbon::parse($stop, 'Europe/Zurich'),
+            $this->activity,
+            false,
+            $this->role
+        );
+
+        $this->assertSame($expected, $frame->getDuration());
+    }
+
+    /**
+     * @return array<string, array{string, string, int}>
+     */
+    public static function durationProvider(): array
+    {
+        return [
+            'regular' => ['2026-01-05 09:00:00', '2026-01-05 10:30:15', 5415],
+            'empty' => ['2026-01-05 09:00:00', '2026-01-05 09:00:00', 0],
+            'longer than a day' => ['2026-01-05 09:00:00', '2026-01-07 09:00:01', 172801],
+            'fractions are cut off' => ['2026-01-05 09:00:00.900', '2026-01-05 09:00:02.100', 1],
+            'clocks go forward' => ['2026-03-29 00:30:00', '2026-03-29 04:30:00', 3 * 3600],
+            'clocks go back' => ['2026-10-25 00:30:00', '2026-10-25 04:30:00', 5 * 3600],
+        ];
     }
 
     public function testExtractIssueKeys(): void

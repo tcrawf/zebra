@@ -15,6 +15,7 @@ use Tcrawf\Zebra\Timesheet\TimesheetFactory;
 use Tcrawf\Zebra\Timesheet\TimesheetInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetSyncService;
 use Tcrawf\Zebra\Timesheet\ZebraTimesheetRepositoryInterface;
+use Tcrawf\Zebra\Uuid\Uuid;
 
 class TimesheetSyncServiceTest extends TestCase
 {
@@ -85,8 +86,8 @@ class TimesheetSyncServiceTest extends TestCase
 
         $result = $this->syncService->pushLocalToZebra($localTimesheet);
 
-        $this->assertNotNull($result->zebraId);
-        $this->assertEquals(12345, $result->zebraId);
+        $this->assertNotNull($result?->timesheet->zebraId);
+        $this->assertEquals(12345, $result?->timesheet->zebraId);
     }
 
     public function testPushLocalToZebraUpdatesExistingTimesheet(): void
@@ -135,7 +136,7 @@ class TimesheetSyncServiceTest extends TestCase
         // Provide a confirmation callback that returns true
         $result = $this->syncService->pushLocalToZebra($localTimesheet, fn() => true);
 
-        $this->assertEquals(12345, $result->zebraId);
+        $this->assertEquals(12345, $result?->timesheet->zebraId);
     }
 
     public function testPullFromZebraCreatesNewLocalTimesheet(): void
@@ -154,29 +155,23 @@ class TimesheetSyncServiceTest extends TestCase
             Carbon::now()
         );
 
-        $this->zebraRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->willReturn([$remoteTimesheet]);
-
+        // Its own random ID could belong to another local timesheet
         $this->localRepository
-            ->expects($this->once())
-            ->method('getByZebraId')
-            ->with(12345)
-            ->willReturn(null);
+            ->method('allocateUnusedUuid')
+            ->willReturn(Uuid::fromHex('abcdef12'));
 
         $this->localRepository
             ->expects($this->once())
             ->method('save')
-            ->with($remoteTimesheet);
+            ->with($this->callback(static fn(TimesheetInterface $timesheet): bool => $timesheet->uuid === 'abcdef12'
+                && $timesheet->zebraId === 12345
+                && $timesheet->time === 2.5
+                && $timesheet->description === 'Remote description'));
 
-        $result = $this->syncService->pullFromZebra($date);
-
-        $this->assertCount(1, $result);
-        $this->assertEquals(12345, $result[0]->zebraId);
+        $this->assertSame(12345, $this->syncService->pullFromZebra($remoteTimesheet, null)->zebraId);
     }
 
-    public function testPullFromZebraUpdatesLocalWhenRemoteIsNewer(): void
+    public function testPullFromZebraUpdatesLinkedTimesheet(): void
     {
         $date = Carbon::now()->setTimezone('Europe/Zurich')->startOfDay();
         $localUpdatedAt = Carbon::now()->subHour();
@@ -208,17 +203,6 @@ class TimesheetSyncServiceTest extends TestCase
             $remoteUpdatedAt
         );
 
-        $this->zebraRepository
-            ->expects($this->once())
-            ->method('getByDateRange')
-            ->willReturn([$remoteTimesheet]);
-
-        $this->localRepository
-            ->expects($this->once())
-            ->method('getByZebraId')
-            ->with(12345)
-            ->willReturn($localTimesheet);
-
         $this->localRepository
             ->expects($this->once())
             ->method('update')
@@ -229,60 +213,30 @@ class TimesheetSyncServiceTest extends TestCase
                     && $timesheet->frameUuids === ['frame-uuid-1']; // Preserved
             }));
 
-        $result = $this->syncService->pullFromZebra($date);
-
-        $this->assertCount(1, $result);
+        $this->syncService->pullFromZebra($remoteTimesheet, $localTimesheet);
     }
 
-    public function testPullFromZebraSkipsWhenLocalIsNewer(): void
+    public function testPushPassesZebraIdsOfOtherTimesheets(): void
     {
-        $date = Carbon::now()->setTimezone('Europe/Zurich')->startOfDay();
-        $localUpdatedAt = Carbon::now();
-        $remoteUpdatedAt = Carbon::now()->subHour();
-
-        $localTimesheet = TimesheetFactory::create(
+        $create = fn(int|null $zebraId) => TimesheetFactory::create(
             $this->activity,
-            'Local description',
+            'Same description',
             null,
-            2.5,
-            $date,
-            $this->role,
-            false,
-            ['frame-uuid-1'],
-            12345,
-            $localUpdatedAt
-        );
-
-        $remoteTimesheet = TimesheetFactory::create(
-            $this->activity,
-            'Remote description',
-            null,
-            3.0,
-            $date,
+            1.0,
+            '2026-03-10',
             $this->role,
             false,
             [],
-            12345,
-            $remoteUpdatedAt
+            $zebraId
         );
-
+        $local = $create(null);
+        $this->localRepository->method('all')->willReturn([$create(7), $local]);
         $this->zebraRepository
             ->expects($this->once())
-            ->method('getByDateRange')
-            ->willReturn([$remoteTimesheet]);
+            ->method('create')
+            ->with($local, [7])
+            ->willReturn($create(8));
 
-        $this->localRepository
-            ->expects($this->once())
-            ->method('getByZebraId')
-            ->with(12345)
-            ->willReturn($localTimesheet);
-
-        $this->localRepository
-            ->expects($this->never())
-            ->method('update');
-
-        $result = $this->syncService->pullFromZebra($date);
-
-        $this->assertEmpty($result);
+        $this->assertSame(8, $this->syncService->pushLocalToZebra($local)?->timesheet->zebraId);
     }
 }

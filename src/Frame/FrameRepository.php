@@ -7,16 +7,19 @@ namespace Tcrawf\Zebra\Frame;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use InvalidArgumentException;
-use RuntimeException;
 use Tcrawf\Zebra\Activity\ActivityInterface;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
-use Tcrawf\Zebra\EntityKey\EntitySource;
+use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
 use Tcrawf\Zebra\Exception\FrameUuidCollisionException;
+use Tcrawf\Zebra\Exception\TrackException;
+use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 use Tcrawf\Zebra\Uuid\Uuid;
 use Tcrawf\Zebra\Uuid\UuidInterface;
+use TypeError;
+use ValueError;
 
 /**
  * Repository for storing and retrieving frames.
@@ -27,6 +30,9 @@ class FrameRepository implements FrameRepositoryInterface
     private const string DEFAULT_STORAGE_FILENAME = 'frames.json';
     private const string CURRENT_FRAME_FILENAME = 'current_frame.json';
     private readonly string $storageFilename;
+
+    /** @var array<array-key, true> UUIDs of the frames that were left out because their data is damaged */
+    private array $unreadableFrames = [];
 
     /**
      * @param FrameFileStorageFactoryInterface $storageFactory
@@ -62,22 +68,22 @@ class FrameRepository implements FrameRepositoryInterface
             );
         }
 
-        $frames = $this->loadFromStorage();
         $payload = $frame->toArray();
 
-        if (isset($frames[$frame->uuid])) {
-            if (!$this->framePayloadsAreEquivalent($frames[$frame->uuid], $payload)) {
+        $this->modifyStorage(function (array $frames) use ($frame, $payload): array {
+            if (
+                isset($frames[$frame->uuid])
+                && !$this->framePayloadsAreEquivalent($frames[$frame->uuid], $payload)
+            ) {
                 throw new FrameUuidCollisionException(
                     "Cannot save frame: UUID {$frame->uuid} already exists with different data."
                 );
             }
 
-            return;
-        }
+            $frames[$frame->uuid] ??= $payload;
 
-        $frames[$frame->uuid] = $payload;
-
-        $this->saveToStorage($frames);
+            return $frames;
+        });
     }
 
     /**
@@ -85,28 +91,14 @@ class FrameRepository implements FrameRepositoryInterface
      */
     public function allocateUnusedFrameUuid(): UuidInterface
     {
-        /** @var array<string, true> $used */
-        $used = [];
-        foreach (array_keys($this->loadFromStorage()) as $uuid) {
-            $used[$uuid] = true;
-        }
+        $usedIds = array_keys($this->loadFromStorage());
 
         $current = $this->getCurrent();
         if ($current !== null) {
-            $used[$current->uuid] = true;
+            $usedIds[] = $current->uuid;
         }
 
-        $maxAttempts = 256;
-        for ($attempt = 0; $attempt < $maxAttempts; ++$attempt) {
-            $candidate = Uuid::random();
-            if (!isset($used[$candidate->getHex()])) {
-                return $candidate;
-            }
-        }
-
-        throw new RuntimeException(
-            "Failed to allocate an unused frame UUID after {$maxAttempts} attempts."
-        );
+        return Uuid::unused($usedIds);
     }
 
     /**
@@ -147,16 +139,36 @@ class FrameRepository implements FrameRepositoryInterface
         $framesData = $this->loadFromStorage();
         $frames = [];
 
-        foreach ($framesData as $frameData) {
-            try {
-                $frames[] = FrameFactory::fromArray($frameData, $this->activityRepository, $this->userRepository);
-            } catch (\Exception $e) {
-                // Skip frames that cannot be deserialized
-                continue;
+        foreach ($framesData as $uuid => $frameData) {
+            $frame = $this->createFrame($uuid, $frameData);
+            if ($frame !== null) {
+                $frames[] = $frame;
             }
         }
 
         return $frames;
+    }
+
+    /**
+     * {@inheritdoc}
+     */
+    public function getUnreadableFrameUuids(): array
+    {
+        return array_map(strval(...), array_keys($this->unreadableFrames));
+    }
+
+    /**
+     * Create a frame from stored data. Remembers the frame as unreadable if its data is damaged.
+     * Only errors in the data are caught: a failed API request must not look like a missing frame.
+     */
+    private function createFrame(string|int $uuid, mixed $frameData): ?FrameInterface
+    {
+        try {
+            return FrameFactory::fromArray($frameData, $this->activityRepository, $this->userRepository);
+        } catch (InvalidArgumentException | TrackException | TypeError | ValueError) {
+            $this->unreadableFrames[$uuid] = true;
+            return null;
+        }
     }
 
     /**
@@ -181,6 +193,22 @@ class FrameRepository implements FrameRepositoryInterface
     }
 
     /**
+     * {@inheritdoc}
+     */
+    public function findOverlapping(FrameInterface $frame): ?FrameInterface
+    {
+        $now = Carbon::now()->timestamp;
+        $start = $frame->getStartTimestamp();
+        $stop = $frame->getStopTimestamp() ?? $now;
+
+        return array_find(
+            array_filter([...$this->all(), $this->getCurrent()]),
+            static fn(FrameInterface $other): bool => $other->uuid !== $frame->uuid
+                && max($start, $other->getStartTimestamp()) < min($stop, $other->getStopTimestamp() ?? $now)
+        );
+    }
+
+    /**
      * Get frames within a date range.
      * Filters frames by their start time.
      *
@@ -198,19 +226,18 @@ class FrameRepository implements FrameRepositoryInterface
         $fromTimestamp = $fromTime->timestamp;
         $toTimestamp = $toTime?->timestamp;
 
-        foreach ($framesData as $frameData) {
+        foreach ($framesData as $uuid => $frameData) {
+            if (!$this->hasReadableStart($uuid, $frameData)) {
+                continue;
+            }
+
             if (!$this->rawFrameStartsInDateRange($frameData, $fromTimestamp, $toTimestamp)) {
                 continue;
             }
 
-            try {
-                $filteredFrames[] = FrameFactory::fromArray(
-                    $frameData,
-                    $this->activityRepository,
-                    $this->userRepository
-                );
-            } catch (\Exception $e) {
-                continue;
+            $frame = $this->createFrame($uuid, $frameData);
+            if ($frame !== null) {
+                $filteredFrames[] = $frame;
             }
         }
 
@@ -221,23 +248,25 @@ class FrameRepository implements FrameRepositoryInterface
      * Filter frames based on multiple criteria.
      * All criteria are optional and can be combined.
      *
-     * @param array<int>|null $projectIds Filter by project IDs (via activity)
+     * @param array<EntityKeyInterface>|null $projectKeys Filter by projects (via activity)
      * @param array<string>|null $issueKeys Filter by issue keys
-     * @param array<int>|null $ignoreProjectIds Exclude frames with these project IDs
+     * @param array<EntityKeyInterface>|null $ignoreProjectKeys Exclude frames of these projects
      * @param array<string>|null $ignoreIssueKeys Exclude frames with these issue keys
      * @param CarbonInterface|int|string|null $from Start of date range (inclusive)
      * @param CarbonInterface|int|string|null $to End of date range (inclusive)
      * @param bool $includePartialFrames If true, include frames that partially overlap the date range
+     * @param bool $includeCurrent If true, the running frame is included if it meets the criteria
      * @return array<FrameInterface>
      */
     public function filter(
-        ?array $projectIds = null,
+        ?array $projectKeys = null,
         ?array $issueKeys = null,
-        ?array $ignoreProjectIds = null,
+        ?array $ignoreProjectKeys = null,
         ?array $ignoreIssueKeys = null,
         CarbonInterface|int|string|null $from = null,
         CarbonInterface|int|string|null $to = null,
-        bool $includePartialFrames = false
+        bool $includePartialFrames = false,
+        bool $includeCurrent = false
     ): array {
         $framesData = $this->loadFromStorage();
         $filteredFrames = [];
@@ -247,36 +276,59 @@ class FrameRepository implements FrameRepositoryInterface
         $toTime = $to !== null ? $this->convertToCarbon($to)->utc() : null;
         $fromTimestamp = $fromTime?->timestamp;
         $toTimestamp = $toTime?->timestamp;
+        // 23:59:59.999999 counts as the full day
+        if ($includePartialFrames && $toTime !== null && $toTime->microsecond > 0) {
+            $toTimestamp++;
+        }
         $nowTimestamp = Carbon::now()->utc()->timestamp;
 
-        foreach ($framesData as $frameData) {
-            try {
-                if (
-                    !$this->rawFrameMatchesIssueFilters($frameData, $issueKeys, $ignoreIssueKeys)
-                    || !$this->rawFrameMatchesDateRange(
-                        $frameData,
-                        $fromTimestamp,
-                        $toTimestamp,
-                        $includePartialFrames,
-                        $nowTimestamp
-                    )
-                ) {
-                    continue;
-                }
+        if ($includeCurrent) {
+            $currentData = $this->storageFactory->create(self::CURRENT_FRAME_FILENAME)->read();
+            if ($currentData !== []) {
+                $currentUuid = $currentData['uuid'] ?? null;
+                $framesData[is_string($currentUuid) ? $currentUuid : 'current frame'] ??= $currentData;
+            }
+        }
 
-                $frame = FrameFactory::fromArray($frameData, $this->activityRepository, $this->userRepository);
-                if (!$this->frameMatchesProjectFilters($frame, $projectIds, $ignoreProjectIds)) {
-                    continue;
-                }
-
-                $filteredFrames[] = $frame;
-            } catch (\Exception $e) {
-                // Skip frames that cannot be processed (e.g., missing activity or invalid data)
+        foreach ($framesData as $uuid => $frameData) {
+            if (!$this->hasReadableStart($uuid, $frameData)) {
                 continue;
+            }
+
+            if (
+                !$this->rawFrameMatchesIssueFilters($frameData, $issueKeys, $ignoreIssueKeys)
+                || !$this->rawFrameMatchesDateRange(
+                    $frameData,
+                    $fromTimestamp,
+                    $toTimestamp,
+                    $includePartialFrames,
+                    $nowTimestamp
+                )
+            ) {
+                continue;
+            }
+
+            $frame = $this->createFrame($uuid, $frameData);
+            if ($frame !== null && $this->frameMatchesProjectFilters($frame, $projectKeys, $ignoreProjectKeys)) {
+                $filteredFrames[] = $frame;
             }
         }
 
         return $filteredFrames;
+    }
+
+    /**
+     * Without a start, a frame can neither be found in a range nor left out of it. It is remembered as unreadable.
+     */
+    private function hasReadableStart(string|int $uuid, mixed $frameData): bool
+    {
+        if (is_array($frameData) && $this->getRawTimestamp($frameData, 'start') !== null) {
+            return true;
+        }
+
+        $this->unreadableFrames[$uuid] = true;
+
+        return false;
     }
 
     /**
@@ -359,15 +411,13 @@ class FrameRepository implements FrameRepositoryInterface
         $stopTimestamp = $this->getRawTimestamp($frameData, 'stop') ?? $nowTimestamp;
 
         if ($includePartialFrames) {
-            if ($fromTimestamp === null) {
-                return $startTimestamp <= $toTimestamp;
-            }
+            // A frame that only touches the range, e.g. one that starts at the next midnight, is not part of it
+            $fromTimestamp ??= PHP_INT_MIN;
+            $toTimestamp ??= PHP_INT_MAX;
 
-            if ($toTimestamp === null) {
-                return $stopTimestamp >= $fromTimestamp;
-            }
-
-            return $startTimestamp <= $toTimestamp && $stopTimestamp >= $fromTimestamp;
+            return $startTimestamp === $stopTimestamp
+                ? $startTimestamp >= $fromTimestamp && $startTimestamp < $toTimestamp
+                : $startTimestamp < $toTimestamp && $stopTimestamp > $fromTimestamp;
         }
 
         if ($fromTimestamp !== null && $startTimestamp < $fromTimestamp) {
@@ -400,46 +450,34 @@ class FrameRepository implements FrameRepositoryInterface
      */
     private function getRawIssueKeys(array $frameData): array
     {
-        if (isset($frameData['issues']) && is_array($frameData['issues'])) {
-            return array_values(array_filter($frameData['issues'], static fn($issueKey) => is_string($issueKey)));
-        }
-
+        // The stored "issues" can come from an older version that recognised other keys than the reports show
         $description = $frameData['desc'] ?? '';
         if (!is_string($description) || $description === '') {
             return [];
         }
 
-        preg_match_all('/[A-Z]{2,6}-\d{1,5}/', $description, $matches);
-
-        return array_values(array_unique($matches[0]));
+        return IssueKeyExtractor::extract($description);
     }
 
     /**
-     * @param array<int>|null $projectIds
-     * @param array<int>|null $ignoreProjectIds
+     * @param array<EntityKeyInterface>|null $projectKeys
+     * @param array<EntityKeyInterface>|null $ignoreProjectKeys
      */
     private function frameMatchesProjectFilters(
         FrameInterface $frame,
-        ?array $projectIds,
-        ?array $ignoreProjectIds
+        ?array $projectKeys,
+        ?array $ignoreProjectKeys
     ): bool {
-        if (empty($projectIds) && empty($ignoreProjectIds)) {
+        if (empty($projectKeys) && empty($ignoreProjectKeys)) {
             return true;
         }
 
-        $activity = $frame->activity;
-        $frameProjectId = $activity->projectEntityKey->source === EntitySource::Zebra
-            && is_int($activity->projectEntityKey->id)
-            ? $activity->projectEntityKey->id
-            : null;
+        $frameProjectKey = $frame->activity->projectEntityKey;
+        $isFrameProject = static fn(EntityKeyInterface $projectKey) => $projectKey->source === $frameProjectKey->source
+            && $projectKey->toString() === $frameProjectKey->toString();
 
-        if (!empty($projectIds) && ($frameProjectId === null || !in_array($frameProjectId, $projectIds, true))) {
-            return false;
-        }
-
-        return empty($ignoreProjectIds)
-            || $frameProjectId === null
-            || !in_array($frameProjectId, $ignoreProjectIds, true);
+        return (empty($projectKeys) || array_any($projectKeys, $isFrameProject))
+            && !array_any($ignoreProjectKeys ?? [], $isFrameProject);
     }
 
     /**
@@ -487,15 +525,14 @@ class FrameRepository implements FrameRepositoryInterface
     }
 
     /**
-     * Save frames to storage file.
+     * Change the frames in the storage file while no other process can change them.
      *
-     * @param array<string, array<string, mixed>> $frames
+     * @param callable(array<string, array<string, mixed>>): array<string, array<string, mixed>> $change
      * @return void
      */
-    private function saveToStorage(array $frames): void
+    private function modifyStorage(callable $change): void
     {
-        $storage = $this->storageFactory->create($this->storageFilename);
-        $storage->write($frames);
+        $this->storageFactory->create($this->storageFilename)->modify($change);
     }
 
     /**
@@ -605,6 +642,14 @@ class FrameRepository implements FrameRepositoryInterface
             );
         }
 
+        // The frame was saved before, but zebra was interrupted before it could clear the current frame
+        $savedFrame = $this->get($currentFrame->uuid);
+        if ($savedFrame !== null && $savedFrame->getStartTimestamp() === $currentFrame->getStartTimestamp()) {
+            $this->clearCurrent();
+
+            return $savedFrame;
+        }
+
         // Create a completed version of the frame
         $completedFrame = FrameFactory::withStopTime(
             $currentFrame,
@@ -642,61 +687,63 @@ class FrameRepository implements FrameRepositoryInterface
      *
      * @param FrameInterface $frame
      * @return void
+     * @throws InvalidArgumentException If the frame does not exist or has no stop datetime
      */
     public function update(FrameInterface $frame): void
     {
-        $frames = $this->loadFromStorage();
-
-        // Check if frame exists
-        if (!isset($frames[$frame->uuid])) {
+        // Stored frames are completed: without a stop datetime the frame could neither be stopped nor billed
+        if ($frame->isActive()) {
             throw new InvalidArgumentException(
-                "Cannot update frame: frame with UUID '{$frame->uuid}' does not exist."
+                "Cannot update frame: a completed frame needs a stop datetime. Frame UUID: {$frame->uuid}"
             );
         }
 
-        // Update the frame
-        $frames[$frame->uuid] = $frame->toArray();
+        $payload = $frame->toArray();
 
-        $this->saveToStorage($frames);
+        $this->modifyStorage(static function (array $frames) use ($frame, $payload): array {
+            if (!isset($frames[$frame->uuid])) {
+                throw new InvalidArgumentException(
+                    "Cannot update frame: frame with UUID '{$frame->uuid}' does not exist."
+                );
+            }
 
-        // If this is the current frame, update it as well
+            $frames[$frame->uuid] = $payload;
+
+            return $frames;
+        });
+
+        // The frame is completed, so it can no longer be the current one
         $currentFrame = $this->getCurrent();
         if ($currentFrame !== null && $currentFrame->uuid === $frame->uuid) {
-            // If the updated frame is still active, update current frame
-            if ($frame->isActive()) {
-                $this->saveCurrent($frame);
-            } else {
-                // If frame is no longer active, clear current frame
-                $this->clearCurrent();
-            }
+            $this->clearCurrent();
         }
     }
 
     /**
-     * Remove a frame by UUID.
+     * Remove a frame by UUID. The frame can be a completed one or the current one.
      *
      * @param string $uuid
      * @return void
      */
     public function remove(string $uuid): void
     {
-        $frames = $this->loadFromStorage();
+        $isCurrent = $this->getCurrent()?->uuid === $uuid;
 
-        // Check if frame exists
-        if (!isset($frames[$uuid])) {
-            throw new InvalidArgumentException(
-                "Cannot remove frame: frame with UUID '{$uuid}' does not exist."
-            );
+        if (!$isCurrent || isset($this->loadFromStorage()[$uuid])) {
+            $this->modifyStorage(static function (array $frames) use ($uuid): array {
+                if (!isset($frames[$uuid])) {
+                    throw new InvalidArgumentException(
+                        "Cannot remove frame: frame with UUID '{$uuid}' does not exist."
+                    );
+                }
+
+                unset($frames[$uuid]);
+
+                return $frames;
+            });
         }
 
-        // Remove the frame
-        unset($frames[$uuid]);
-
-        $this->saveToStorage($frames);
-
-        // If this is the current frame, clear it
-        $currentFrame = $this->getCurrent();
-        if ($currentFrame !== null && $currentFrame->uuid === $uuid) {
+        if ($isCurrent) {
             $this->clearCurrent();
         }
     }
@@ -704,7 +751,7 @@ class FrameRepository implements FrameRepositoryInterface
     /**
      * Get the last used role for a given activity.
      * Returns the role from the most recent completed frame (not active) for the activity.
-     * Skips individual frames and frames without roles.
+     * Skips individual frames, frames without roles and roles that the user no longer has.
      *
      * @param ActivityInterface $activity The activity to find the last used role for
      * @return RoleInterface|null The last used role, or null if no frames exist for the activity
@@ -742,8 +789,15 @@ class FrameRepository implements FrameRepositoryInterface
             return $b->startTime->timestamp <=> $a->startTime->timestamp;
         });
 
-        // Return the role from the most recent frame
-        return $activityFrames[0]->role;
+        $roleIds = array_unique(array_map(static fn(FrameInterface $frame): ?int => $frame->roleId, $activityFrames));
+        foreach (array_filter($roleIds) as $roleId) {
+            $role = $this->userRepository->getCurrentUserRoleById($roleId);
+            if ($role !== null) {
+                return $role;
+            }
+        }
+
+        return null;
     }
 
     /**

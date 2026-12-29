@@ -59,6 +59,9 @@ class AggregateCommandTest extends TestCase
         $this->projectRepository
             ->method('get')
             ->willReturn($this->project);
+        $this->projectRepository
+            ->method('all')
+            ->willReturn([$this->project]);
     }
 
     public function testCommandName(): void
@@ -109,20 +112,14 @@ class AggregateCommandTest extends TestCase
             ->willReturn(null);
 
         $this->reportService
-            ->method('generateReport')
+            ->method('generateReportByIssueKey')
             ->willReturn([
                 'time' => 3600,
                 'timespan' => [
                     'from' => $from,
                     'to' => $to,
                 ],
-                'projects' => [
-                    [
-                        'name' => 'Test Project',
-                        'time' => 3600,
-                        'activities' => [],
-                    ],
-                ],
+                'issueKeys' => [],
             ]);
 
         $this->commandTester->execute(['--day' => true]);
@@ -297,14 +294,14 @@ class AggregateCommandTest extends TestCase
             ->willReturn($currentFrame);
 
         $this->reportService
-            ->method('generateReport')
+            ->method('generateReportByIssueKey')
             ->willReturn([
                 'time' => 0,
                 'timespan' => [
                     'from' => $now->copy()->startOfDay(),
                     'to' => $now->copy()->endOfDay(),
                 ],
-                'projects' => [],
+                'issueKeys' => [],
             ]);
 
         $this->commandTester->execute(['--day' => true, '--current' => true]);

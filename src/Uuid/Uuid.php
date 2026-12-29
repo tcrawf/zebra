@@ -6,6 +6,7 @@ namespace Tcrawf\Zebra\Uuid;
 
 use InvalidArgumentException;
 use Random\RandomException;
+use RuntimeException;
 
 /**
  * UUID Data Transfer Object.
@@ -113,6 +114,29 @@ readonly class Uuid implements UuidInterface
     public static function random(): self
     {
         return new self();
+    }
+
+    /**
+     * Create a random UUID that is not used yet.
+     *
+     * @param array<array-key> $usedIds The hexadecimal IDs that exist already
+     * @param (callable(): self)|null $generate Creates the candidates, defaults to random()
+     * @throws RuntimeException If no unused ID was found
+     */
+    public static function unused(array $usedIds, ?callable $generate = null): self
+    {
+        $generate ??= self::random(...);
+        $used = array_fill_keys($usedIds, true);
+
+        $maxAttempts = 256;
+        for ($attempt = 0; $attempt < $maxAttempts; ++$attempt) {
+            $candidate = $generate();
+            if (!isset($used[$candidate->getHex()])) {
+                return $candidate;
+            }
+        }
+
+        throw new RuntimeException("Failed to allocate an unused UUID after {$maxAttempts} attempts.");
     }
 
     /**

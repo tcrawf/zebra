@@ -16,6 +16,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Command\Autocompletion\LocalActivityAutocompletion;
 use Tcrawf\Zebra\Command\Trait\ActivityResolutionTrait;
+use Tcrawf\Zebra\Command\Trait\UnreadableFramesTrait;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
@@ -23,6 +24,7 @@ use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 class DeleteActivityCommand extends Command
 {
     use ActivityResolutionTrait;
+    use UnreadableFramesTrait;
 
     public function __construct(
         private readonly ActivityRepositoryInterface $activityRepository,
@@ -51,13 +53,19 @@ class DeleteActivityCommand extends Command
         $activity = $this->resolveActivity($activityIdentifier, $io);
 
         if ($activity === null) {
-            $io->error("Activity '{$activityIdentifier}' not found or is not a local activity.");
+            $io->error(sprintf(
+                "Activity '%s' not found or is not a local activity.",
+                PlainText::removeControlSequences($activityIdentifier)
+            ));
             return Command::FAILURE;
         }
 
         // Only allow deletion of local activities
         if ($activity->entityKey->source !== EntitySource::Local) {
-            $io->error("Cannot delete activity '{$activity->name}': only local activities can be deleted.");
+            $io->error(sprintf(
+                "Cannot delete activity '%s': only local activities can be deleted.",
+                PlainText::removeControlSequences($activity->name)
+            ));
             return Command::FAILURE;
         }
 
@@ -68,10 +76,11 @@ class DeleteActivityCommand extends Command
         if (!$cascade && $this->activityRepository->hasFrames($activity->entityKey->id->getHex())) {
             $activityUuid = $activity->entityKey->id->getHex();
             $frames = $this->activityRepository->getFrames($activityUuid);
-            $frameCount = count($frames);
-            $io->error(
-                "Cannot delete activity '{$activity->name}': activity has {$frameCount} frame(s) referencing it."
-            );
+            $io->error(sprintf(
+                "Cannot delete activity '%s': activity has %d frame(s) referencing it.",
+                PlainText::removeControlSequences($activity->name),
+                count($frames)
+            ));
             $io->writeln('');
             $io->writeln('Frames preventing deletion:');
             foreach ($frames as $frame) {
@@ -92,11 +101,22 @@ class DeleteActivityCommand extends Command
             return Command::FAILURE;
         }
 
+        if ($cascade) {
+            // Load the frames now, so that a warning about unreadable frames comes before the confirmation
+            $this->frameRepository->all();
+        }
+        $this->warnAboutUnreadableFrames($this->frameRepository, $output);
+
         // Prompt for confirmation unless --force is set
         if (!$force) {
+            if (!$input->isInteractive()) {
+                $io->error('Activity was not deleted. Use --force to delete it without confirmation.');
+                return Command::FAILURE;
+            }
+
             $confirmationMessage = sprintf(
                 'Are you sure you want to delete activity "%s" (%s)?',
-                $activity->name,
+                PlainText::format($activity->name),
                 $activity->entityKey->toString()
             );
             if ($cascade) {
@@ -125,7 +145,10 @@ class DeleteActivityCommand extends Command
                     }
                 );
 
-                $io->success("Activity '{$activity->name}' deleted successfully.");
+                $io->success(sprintf(
+                    "Activity '%s' deleted successfully.",
+                    PlainText::removeControlSequences($activity->name)
+                ));
                 if (!empty($deletedFrames)) {
                     $io->writeln('');
                     $io->writeln('Deleted frames:');
@@ -145,15 +168,18 @@ class DeleteActivityCommand extends Command
                 }
             } else {
                 $this->activityRepository->delete($activity->entityKey->id->getHex());
-                $io->success("Activity '{$activity->name}' deleted successfully.");
+                $io->success(sprintf(
+                    "Activity '%s' deleted successfully.",
+                    PlainText::removeControlSequences($activity->name)
+                ));
             }
 
             return Command::SUCCESS;
         } catch (InvalidArgumentException $e) {
-            $io->error($e->getMessage());
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }
@@ -170,7 +196,7 @@ class DeleteActivityCommand extends Command
 
     protected function shouldIncludeInactiveProjects(): bool
     {
-        return false;
+        return true;
     }
 
     public function complete(CompletionInput $input, CompletionSuggestions $suggestions): void

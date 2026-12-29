@@ -12,20 +12,24 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
+use Tcrawf\Zebra\Command\PlainText;
 use Tcrawf\Zebra\Command\Trait\ActivityResolutionTrait;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Task\TaskFactory;
 use Tcrawf\Zebra\Task\TaskRepositoryInterface;
 use Tcrawf\Zebra\Task\TaskStatus;
+use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 
 class CreateCommand extends Command
 {
     use ActivityResolutionTrait;
+    use TaskOutputTrait;
 
     public function __construct(
         private readonly TaskRepositoryInterface $taskRepository,
         private readonly ActivityRepositoryInterface $activityRepository,
-        private readonly ProjectRepositoryInterface $projectRepository
+        private readonly ProjectRepositoryInterface $projectRepository,
+        private readonly TimezoneFormatter $timezoneFormatter = new TimezoneFormatter()
     ) {
         parent::__construct();
     }
@@ -83,7 +87,7 @@ class CreateCommand extends Command
         if ($activityIdentifier !== null) {
             $activity = $this->resolveActivity($activityIdentifier, $io);
             if ($activity === null) {
-                $io->error("Activity '{$activityIdentifier}' not found");
+                $io->error(PlainText::removeControlSequences("Activity '{$activityIdentifier}' not found"));
                 return Command::FAILURE;
             }
         }
@@ -95,7 +99,9 @@ class CreateCommand extends Command
             try {
                 $dueAt = Carbon::parse($dueStr);
             } catch (\Exception $e) {
-                $io->error("Invalid due date format: {$dueStr}. Use ISO 8601 format.");
+                $io->error(
+                    PlainText::removeControlSequences("Invalid due date format: {$dueStr}. Use ISO 8601 format.")
+                );
                 return Command::FAILURE;
             }
         }
@@ -115,7 +121,9 @@ class CreateCommand extends Command
                     return Command::FAILURE;
                 }
             } catch (\ValueError $e) {
-                $io->error("Invalid status '{$statusStr}'. Valid values: open, in-progress");
+                $io->error(
+                    PlainText::removeControlSequences("Invalid status '{$statusStr}'. Valid values: open, in-progress")
+                );
                 return Command::FAILURE;
             }
         }
@@ -129,28 +137,18 @@ class CreateCommand extends Command
                 $activity,
                 $issueTags,
                 $status,
-                '' // completionNote
+                '', // completionNote
+                $this->taskRepository->allocateUnusedUuid()
             );
 
             $this->taskRepository->save($task);
 
             $io->success('Task created successfully');
-            $io->writeln(sprintf('UUID: %s', $task->uuid));
-            $io->writeln(sprintf('Summary: %s', $task->summary));
-            $io->writeln(sprintf('Status: %s', $task->status->value));
-            if (!empty($task->issueTags)) {
-                $io->writeln(sprintf('Issue tags: %s', implode(', ', $task->issueTags)));
-            }
-            if ($task->activity !== null) {
-                $io->writeln(sprintf('Activity: %s', $task->activity->name));
-            }
-            if ($task->dueAt !== null) {
-                $io->writeln(sprintf('Due: %s', $task->dueAt->toDateTimeString()));
-            }
+            $this->writeTask($io, $task);
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }

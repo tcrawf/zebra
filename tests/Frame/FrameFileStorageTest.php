@@ -6,8 +6,8 @@ namespace Tcrawf\Zebra\Tests\Frame;
 
 use PHPUnit\Framework\TestCase;
 use Tcrawf\Zebra\Frame\FrameFileStorage;
-use bovigo\vfs\vfsStream;
-use bovigo\vfs\vfsStreamDirectory;
+use org\bovigo\vfs\vfsStream;
+use org\bovigo\vfs\vfsStreamDirectory;
 
 class FrameFileStorageTest extends TestCase
 {

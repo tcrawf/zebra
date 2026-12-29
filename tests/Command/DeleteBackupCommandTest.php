@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Tests\Command;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -307,6 +308,7 @@ class DeleteBackupCommandTest extends TestCase
         $oldBackupFilename = sprintf('frames-%s-UTC.json', $oldBackupDate->format('Y-m-d_H-i-s'));
         $oldBackupPath = $backupsDir . DIRECTORY_SEPARATOR . $oldBackupFilename;
         file_put_contents($oldBackupPath, json_encode(['old' => 'data']));
+        file_put_contents($backupsDir . '/frames-' . gmdate('Y-m-d_H-i-s') . '-UTC.json', '{}');
 
         // Try to delete without --force in non-interactive mode
         $this->commandTester->execute(
@@ -455,6 +457,7 @@ class DeleteBackupCommandTest extends TestCase
         file_put_contents($oldFramesPath, json_encode(['old' => 'frames']));
         file_put_contents($oldTimesheetsPath, json_encode(['old' => 'timesheets']));
         file_put_contents($recentFramesPath, json_encode(['recent' => 'frames']));
+        file_put_contents($backupsDir . '/timesheets-' . gmdate('Y-m-d_H-i-s') . '-UTC.json', '{}');
 
         // Delete backups older than 30 days
         $this->commandTester->execute([
@@ -473,32 +476,107 @@ class DeleteBackupCommandTest extends TestCase
         $this->assertStringContainsString('[timesheets]', $output);
     }
 
-    public function testSelectBackupShowsBothTypes(): void
+    public function testSelectBackupShowsAllTypes(): void
     {
-        // Set HOME to temp directory
+        $frames = $this->createBackup('frames-2024-01-15_14-30-45-UTC.json');
+        $projects = $this->createBackup('local-projects-2024-01-16_14-30-45-UTC.json');
+        $manual = $this->createBackup('frames-manual-old.json');
+
+        $this->commandTester->setInputs(['0', 'yes']);
+        $this->commandTester->execute([]);
+
+        $this->assertSame(0, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('[frames] frames-manual-old.json', $this->commandTester->getDisplay());
+        $this->assertFileDoesNotExist($projects, 'The newest backup is the first choice');
+        $this->assertFileExists($frames);
+        $this->assertFileExists($manual);
+    }
+
+    #[DataProvider('invalidDays')]
+    public function testOlderThanRequiresPositiveInteger(string $days): void
+    {
+        $paths = [
+            $this->createBackup('frames-2024-01-15_14-30-45-UTC.json'),
+            $this->createBackup('frames-2024-01-16_14-30-45-UTC.json'),
+        ];
+
+        $this->commandTester->execute(['--older-than' => $days, '--force' => true]);
+
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('Invalid value', $this->commandTester->getDisplay());
+        array_map($this->assertFileExists(...), $paths);
+    }
+
+    /**
+     * @return array<array{string}>
+     */
+    public static function invalidDays(): array
+    {
+        return [['abc'], [''], ['0'], ['-5'], ['1.5'], ['10 days'], ['99999999999999999999']];
+    }
+
+    public function testOlderThanKeepsNewestBackupOfEachType(): void
+    {
+        $old = [];
+        $newest = [];
+        foreach (['frames', 'timesheets', 'local-projects', 'tasks', 'config', 'current-frame'] as $type) {
+            $old[] = $this->createBackup("$type-2024-01-15_14-30-45-UTC.json");
+            $newest[] = $this->createBackup("$type-2024-01-16_14-30-45-UTC.json");
+        }
+        // Zebra copies a damaged file before it restores a backup
+        $newest[] = $this->createBackup('frames-2024-01-17_14-30-45-UTC.json', '{"abc');
+        $manual = $this->createBackup('frames-manual-old.json');
+
+        $this->commandTester->execute(['--older-than' => '10', '--force' => true]);
+
+        $this->assertSame(0, $this->commandTester->getStatusCode());
+        array_map($this->assertFileDoesNotExist(...), $old);
+        array_map($this->assertFileExists(...), [...$newest, $manual]);
+    }
+
+    #[DataProvider('namesOfOtherFiles')]
+    public function testDeletesOnlyBackups(string $name): void
+    {
+        $this->createBackup('frames-2024-01-15_14-30-45-UTC.json');
+        $this->createBackup('notes.txt');
+        $live = $this->tempDir . '/.zebra/frames.json';
+        file_put_contents($live, '{}');
+
+        $this->commandTester->execute(['backup' => $name, '--force' => true]);
+
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+        $this->assertFileExists($live);
+        $this->assertCount(2, glob($this->tempDir . '/.zebra/backups/*'));
+    }
+
+    /**
+     * @return array<array{string}>
+     */
+    public static function namesOfOtherFiles(): array
+    {
+        return [['../frames.json'], ['./frames-2024-01-15_14-30-45-UTC.json'], ['notes.txt'], ['..'], ['']];
+    }
+
+    public function testDeletesBackupWithOtherNameByExactName(): void
+    {
+        $path = $this->createBackup('frames-manual-old.json');
+
+        $this->commandTester->execute(['backup' => 'frames-manual-old.json', '--force' => true]);
+
+        $this->assertSame(0, $this->commandTester->getStatusCode());
+        $this->assertFileDoesNotExist($path);
+    }
+
+    private function createBackup(string $name, string $content = '{}'): string
+    {
         putenv('HOME=' . $this->tempDir);
+        $directory = $this->tempDir . '/.zebra/backups';
+        if (!is_dir($directory)) {
+            mkdir($directory, 0700, true);
+        }
+        file_put_contents($directory . '/' . $name, $content);
 
-        $zebraDir = $this->tempDir . DIRECTORY_SEPARATOR . '.zebra';
-        $backupsDir = $zebraDir . DIRECTORY_SEPARATOR . 'backups';
-        $framesBackupFilename = 'frames-2024-01-15_14-30-45-UTC.json';
-        $framesBackupPath = $backupsDir . DIRECTORY_SEPARATOR . $framesBackupFilename;
-        $timesheetsBackupFilename = 'timesheets-2024-01-16_14-30-45-UTC.json';
-        $timesheetsBackupPath = $backupsDir . DIRECTORY_SEPARATOR . $timesheetsBackupFilename;
-
-        // Create .zebra directory, backups directory, and both backup files
-        mkdir($zebraDir, 0755, true);
-        mkdir($backupsDir, 0755, true);
-        file_put_contents($framesBackupPath, json_encode(['test1' => 'data']));
-        file_put_contents($timesheetsBackupPath, json_encode(['test2' => 'data']));
-
-        // Verify both backups exist
-        $this->assertFileExists($framesBackupPath);
-        $this->assertFileExists($timesheetsBackupPath);
-
-        // The selectBackup method is private, but we can test it indirectly
-        // by checking that both types of backups are available when listing
-        // This is tested through the deleteOldBackups functionality above
-        $this->assertTrue(true);
+        return $directory . '/' . $name;
     }
 
     /**

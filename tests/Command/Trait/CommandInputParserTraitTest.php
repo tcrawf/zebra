@@ -26,54 +26,6 @@ class CommandInputParserTraitTest extends TestCase
         };
     }
 
-    public function testParseIntArrayWithValues(): void
-    {
-        $result = $this->callPrivateMethod('parseIntArray', [['1', '2', '3']]);
-        $this->assertEquals([1, 2, 3], $result);
-    }
-
-    public function testParseIntArrayWithEmptyArray(): void
-    {
-        $result = $this->callPrivateMethod('parseIntArray', [[]]);
-        $this->assertNull($result);
-    }
-
-    public function testShouldIncludeCurrentWithCurrentOption(): void
-    {
-        $definition = new InputDefinition([
-            new InputOption('current', null, InputOption::VALUE_NONE),
-            new InputOption('no-current', null, InputOption::VALUE_NONE),
-        ]);
-
-        $input = new ArrayInput(['--current' => true], $definition);
-        $result = $this->callPrivateMethod('shouldIncludeCurrent', [$input]);
-        $this->assertTrue($result);
-    }
-
-    public function testShouldIncludeCurrentWithNoCurrentOption(): void
-    {
-        $definition = new InputDefinition([
-            new InputOption('current', null, InputOption::VALUE_NONE),
-            new InputOption('no-current', null, InputOption::VALUE_NONE),
-        ]);
-
-        $input = new ArrayInput(['--no-current' => true], $definition);
-        $result = $this->callPrivateMethod('shouldIncludeCurrent', [$input]);
-        $this->assertFalse($result);
-    }
-
-    public function testShouldIncludeCurrentDefaultsToFalse(): void
-    {
-        $definition = new InputDefinition([
-            new InputOption('current', null, InputOption::VALUE_NONE),
-            new InputOption('no-current', null, InputOption::VALUE_NONE),
-        ]);
-
-        $input = new ArrayInput([], $definition);
-        $result = $this->callPrivateMethod('shouldIncludeCurrent', [$input]);
-        $this->assertFalse($result);
-    }
-
     public function testShouldReverseWithReverseOption(): void
     {
         $definition = new InputDefinition([

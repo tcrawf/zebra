@@ -26,8 +26,17 @@ class LocalActivityRepository implements LocalActivityRepositoryInterface
      */
     public function __construct(
         private readonly LocalProjectRepositoryInterface $projectRepository,
-        private readonly ?FrameRepositoryInterface $frameRepository = null
+        private ?FrameRepositoryInterface $frameRepository = null
     ) {
+    }
+
+    /**
+     * Set the frame repository after construction, because it depends on the activity repositories itself.
+     * Without it, the frames of an activity are unknown and do not protect it from being deleted.
+     */
+    public function setFrameRepository(FrameRepositoryInterface $frameRepository): void
+    {
+        $this->frameRepository = $frameRepository;
     }
 
     /**
@@ -134,11 +143,11 @@ class LocalActivityRepository implements LocalActivityRepositoryInterface
     {
         $activities = $this->all($activeOnly);
         $matches = [];
-        $searchLower = strtolower($search);
+        $searchLower = mb_strtolower($search);
 
         foreach ($activities as $activity) {
-            $nameLower = strtolower($activity->name);
-            $aliasLower = $activity->alias !== null ? strtolower($activity->alias) : '';
+            $nameLower = mb_strtolower($activity->name);
+            $aliasLower = $activity->alias !== null ? mb_strtolower($activity->alias) : '';
 
             // Match by name or alias (case-insensitive contains)
             if (str_contains($nameLower, $searchLower) || str_contains($aliasLower, $searchLower)) {
@@ -160,11 +169,11 @@ class LocalActivityRepository implements LocalActivityRepositoryInterface
     {
         $activities = $this->all(true);
         $matches = [];
-        $searchLower = strtolower($search);
+        $searchLower = mb_strtolower($search);
 
         foreach ($activities as $activity) {
             if ($activity->alias !== null) {
-                $aliasLower = strtolower($activity->alias);
+                $aliasLower = mb_strtolower($activity->alias);
                 // Match by alias only (case-insensitive contains)
                 if (str_contains($aliasLower, $searchLower)) {
                     $matches[] = $activity;
@@ -199,7 +208,10 @@ class LocalActivityRepository implements LocalActivityRepositoryInterface
             throw new InvalidArgumentException('Project not found');
         }
 
-        $activityUuid = Uuid::random();
+        $activityUuid = Uuid::unused(array_map(
+            static fn(ActivityInterface $activity): string => $activity->entityKey->toString(),
+            $this->all(false)
+        ));
         $activityEntityKey = EntityKey::local($activityUuid);
 
         $newActivity = new Activity(
@@ -207,7 +219,7 @@ class LocalActivityRepository implements LocalActivityRepositoryInterface
             $name,
             $description,
             $projectEntityKey,
-            $alias
+            $this->normalizeAlias($alias)
         );
 
         // Add activity to project's activities array
@@ -226,7 +238,7 @@ class LocalActivityRepository implements LocalActivityRepositoryInterface
      * @param UuidInterface|string $uuid The activity UUID
      * @param string|null $name Optional new name
      * @param string|null $description Optional new description
-     * @param string|null $alias Optional new alias
+     * @param string|null $alias Optional new alias, an empty string removes the alias
      * @return ActivityInterface The updated activity
      */
     public function update(
@@ -249,7 +261,7 @@ class LocalActivityRepository implements LocalActivityRepositoryInterface
 
         $newName = $name ?? $activity->name;
         $newDescription = $description ?? $activity->description;
-        $newAlias = $alias !== null ? $alias : $activity->alias;
+        $newAlias = $alias !== null ? $this->normalizeAlias($alias) : $activity->alias;
 
         $updatedActivity = new Activity(
             $activity->entityKey,
@@ -442,5 +454,12 @@ class LocalActivityRepository implements LocalActivityRepositoryInterface
 
         // Delete the activity itself
         $this->delete($uuid, true);
+    }
+
+    private function normalizeAlias(?string $alias): ?string
+    {
+        $alias = trim($alias ?? '');
+
+        return $alias === '' ? null : $alias;
     }
 }

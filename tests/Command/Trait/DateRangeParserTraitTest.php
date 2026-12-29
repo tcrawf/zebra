@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Tests\Command\Trait;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use Carbon\Carbon;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -19,11 +20,6 @@ class DateRangeParserTraitTest extends TestCase
     {
         $this->command = new class {
             use DateRangeParserTrait;
-
-            protected function shouldParseDatesInUtc(): bool
-            {
-                return false;
-            }
         };
     }
 
@@ -153,6 +149,35 @@ class DateRangeParserTraitTest extends TestCase
 
         $this->assertEquals($expectedFrom->timestamp, $from->timestamp);
         $this->assertEquals($expectedTo->timestamp, $to->timestamp);
+    }
+
+    #[DataProvider('provideEndDates')]
+    public function testEndDateIncludesTheWholeDayUnlessItHasATime(string $value, string $expected): void
+    {
+        Carbon::setTestNow('2026-03-10 14:30:00');
+        try {
+            $end = $this->callPrivateMethod('parseEndDate', [$value]);
+            $this->assertSame($expected, $end->format('Y-m-d H:i:s'));
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    /**
+     * @return iterable<array{string, string}>
+     */
+    public static function provideEndDates(): iterable
+    {
+        yield ['2026-03-09', '2026-03-09 23:59:59'];
+        yield ['9 March 2026', '2026-03-09 23:59:59'];
+        yield ['today', '2026-03-10 23:59:59'];
+        yield ['yesterday', '2026-03-09 23:59:59'];
+        yield ['last friday', '2026-03-06 23:59:59'];
+        yield ['2026-03-09 12:00', '2026-03-09 12:00:00'];
+        yield ['2026-03-09 00:00', '2026-03-09 00:00:00'];
+        yield ['2026-03-09T12:00:00', '2026-03-09 12:00:00'];
+        yield ['now', '2026-03-10 14:30:00'];
+        yield ['-1 day', '2026-03-09 14:30:00'];
     }
 
     /**

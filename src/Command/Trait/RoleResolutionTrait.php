@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Command\Trait;
 
+use Symfony\Component\Console\Exception\MissingInputException;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Question\ChoiceQuestion;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Activity\ActivityInterface;
+use Tcrawf\Zebra\Command\PlainText;
 use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
+use Tcrawf\Zebra\Exception\AmbiguousInputException;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
@@ -32,141 +35,147 @@ trait RoleResolutionTrait
     protected function resolveRole(InputInterface $input, SymfonyStyle $io, ActivityInterface $activity): RoleInterface
     {
         $roleIdentifier = $input->getOption('role');
-
-        // If no role provided, try to use the last used role for this activity
         if ($roleIdentifier === null) {
-            $lastUsedRole = $this->getFrameRepository()->getLastUsedRoleForActivity($activity);
-            if ($lastUsedRole !== null) {
-                $io->info("Using last role for activity '{$activity->name}': {$lastUsedRole->name}");
-                return $lastUsedRole;
-            }
-
-            // Fall back to default role
-            $role = $this->getUserRepository()->getCurrentUserDefaultRole();
-            if ($role === null) {
-                // Prompt user to configure default role
-                $role = $this->promptForDefaultRole($io);
-                $io->info("Using default role: {$role->name}");
-            } else {
-                $io->info("Using default role for activity '{$activity->name}': {$role->name}");
-            }
-            return $role;
+            return $this->resolveDefaultRole($input, $io, $activity);
         }
 
-        $user = $this->getUserRepository()->getCurrentUser();
-        if ($user === null) {
-            $io->writeln(
-                '<fg=red>No user ID found in config. Please run "zebra user --init" to set up a user.</fg=red>'
-            );
-            throw new \RuntimeException('No current user available');
-        }
+        $roles = $this->getCurrentUserRoles();
 
         // Try to find by ID first
         if (ctype_digit($roleIdentifier)) {
-            $roleId = (int) $roleIdentifier;
-            foreach ($user->roles as $role) {
-                if ($role->id === $roleId) {
-                    return $role;
-                }
-            }
-            $io->writeln("<fg=red>Role with ID '{$roleIdentifier}' not found for current user.</fg=red>");
-            throw new \RuntimeException("Role with ID '{$roleIdentifier}' not found");
+            return array_find($roles, static fn(RoleInterface $role): bool => $role->id === (int) $roleIdentifier)
+                ?? throw new \RuntimeException(
+                    "Role with ID '{$roleIdentifier}' not found for current user. See your roles with \"zebra roles\"."
+                );
         }
 
-        // Try to find by name
-        $matchingRoles = $user->findAllRolesByName($roleIdentifier);
+        // Try to find by name, an exact match wins
+        $matchingRoles = array_values(array_filter(
+            $roles,
+            static fn(RoleInterface $role): bool => strcasecmp($role->name, $roleIdentifier) === 0
+        ));
+        if (count($matchingRoles) !== 1) {
+            $matchingRoles = array_values(array_filter(
+                $roles,
+                static fn(RoleInterface $role): bool => stripos($role->name, $roleIdentifier) !== false
+            ));
+        }
 
-        if (empty($matchingRoles)) {
-            // No matching roles found, prompt user to select from all available roles
-            $allRoles = $user->roles;
-            if (empty($allRoles)) {
-                $io->writeln('<fg=red>No roles available for current user.</fg=red>');
-                throw new \RuntimeException('No roles available');
-            }
-
-            $roleNames = array_map(static fn(RoleInterface $role): string => $role->name, $allRoles);
-            $question = new ChoiceQuestion(
-                "No role found matching '{$roleIdentifier}'. Please select a role:",
-                $roleNames
-            );
-            $selectedRoleName = $io->askQuestion($question);
-
-            // Find the selected role
-            foreach ($allRoles as $role) {
-                if ($role->name === $selectedRoleName) {
-                    return $role;
-                }
-            }
-        } elseif (count($matchingRoles) === 1) {
-            // Single match, return it
+        if (count($matchingRoles) === 1) {
             return $matchingRoles[0];
-        } else {
-            // Multiple matches, ask user to choose
-            $roleNames = array_map(static fn(RoleInterface $role): string => $role->name, $matchingRoles);
-            $question = new ChoiceQuestion(
-                "Multiple roles found matching '{$roleIdentifier}'. Please select one:",
-                $roleNames
-            );
-            $selectedRoleName = $io->askQuestion($question);
-
-            // Find the selected role
-            foreach ($matchingRoles as $role) {
-                if ($role->name === $selectedRoleName) {
-                    return $role;
-                }
-            }
         }
 
-        throw new \RuntimeException('Failed to resolve role');
+        return $matchingRoles === []
+            ? $this->chooseRole($input, $io, $roles, "No role found matching '{$roleIdentifier}'.")
+            : $this->chooseRole($input, $io, $matchingRoles, "Multiple roles found matching '{$roleIdentifier}'.");
     }
 
     /**
-     * Prompt user to select and configure a default role.
+     * Get the last used role for the activity, or the default role of the user.
      *
+     * @param InputInterface $input
      * @param SymfonyStyle $io
+     * @param ActivityInterface $activity
      * @return RoleInterface
      */
-    protected function promptForDefaultRole(SymfonyStyle $io): RoleInterface
+    protected function resolveDefaultRole(
+        InputInterface $input,
+        SymfonyStyle $io,
+        ActivityInterface $activity
+    ): RoleInterface {
+        $lastUsedRole = $this->getFrameRepository()->getLastUsedRoleForActivity($activity);
+        if ($lastUsedRole !== null) {
+            $io->info(PlainText::removeControlSequences(
+                "Using last role for activity '{$activity->name}': {$lastUsedRole->name}"
+            ));
+            return $lastUsedRole;
+        }
+
+        $role = $this->getUserRepository()->getCurrentUserDefaultRole();
+        if ($role !== null) {
+            $io->info(PlainText::removeControlSequences(
+                "Using default role for activity '{$activity->name}': {$role->name}"
+            ));
+            return $role;
+        }
+
+        $role = $this->chooseRole(
+            $input,
+            $io,
+            $this->getCurrentUserRoles(),
+            'You have no default role, or you no longer have the configured one.'
+        );
+        $this->getConfigStorage()->set('user.defaultRole.id', $role->id);
+        $io->info('Default role set to: ' . PlainText::removeControlSequences($role->name));
+
+        return $role;
+    }
+
+    /**
+     * Let the user choose a role. Without interactive input, the possible roles are shown in the error message.
+     *
+     * @param InputInterface $input
+     * @param SymfonyStyle $io
+     * @param array<RoleInterface> $roles
+     * @param string $reason Why the user has to choose
+     * @return RoleInterface
+     * @throws AmbiguousInputException If the input is not interactive
+     */
+    private function chooseRole(
+        InputInterface $input,
+        SymfonyStyle $io,
+        array $roles,
+        string $reason
+    ): RoleInterface {
+        $noAnswer = new AmbiguousInputException(sprintf(
+            '%s Choose one by ID with --role: %s',
+            $reason,
+            implode(', ', array_map(
+                static fn(RoleInterface $role): string => "{$role->id} ({$role->name})",
+                $roles
+            ))
+        ));
+        if (!$input->isInteractive()) {
+            throw $noAnswer;
+        }
+
+        $names = array_count_values(array_map(static fn(RoleInterface $role): string => $role->name, $roles));
+        $rolesByLabel = [];
+        foreach ($roles as $role) {
+            // Roles with the same name can only be told apart by their ID
+            $label = $names[$role->name] > 1 ? "{$role->name} (ID: {$role->id})" : $role->name;
+            $rolesByLabel[PlainText::format($label)] = $role;
+        }
+
+        try {
+            $label = $io->askQuestion(new ChoiceQuestion(
+                PlainText::format($reason) . ' Please select a role:',
+                array_map(strval(...), array_keys($rolesByLabel))
+            ));
+        } catch (MissingInputException) {
+            throw $noAnswer;
+        }
+
+        return $rolesByLabel[$label];
+    }
+
+    /**
+     * @return non-empty-array<RoleInterface>
+     */
+    private function getCurrentUserRoles(): array
     {
         $user = $this->getUserRepository()->getCurrentUser();
         if ($user === null) {
-            $io->writeln(
-                '<fg=red>No user ID found in config. Please run "zebra user --init" to set up a user.</fg=red>'
+            throw new \RuntimeException(
+                'No current user available. Please run "zebra user --init" to set up a user.'
             );
-            throw new \RuntimeException('No current user available');
         }
 
-        $allRoles = $user->roles;
-        if (empty($allRoles)) {
-            $io->writeln('<fg=red>No roles available for current user.</fg=red>');
-            throw new \RuntimeException('No roles available');
+        if ($user->roles === []) {
+            throw new \RuntimeException('No roles available for current user. Update them with "zebra refresh".');
         }
 
-        $roleNames = array_map(static fn(RoleInterface $role): string => $role->name, $allRoles);
-        $question = new ChoiceQuestion(
-            'No default role configured. Please select a default role:',
-            $roleNames
-        );
-        $selectedRoleName = $io->askQuestion($question);
-
-        // Find the selected role
-        $selectedRole = null;
-        foreach ($allRoles as $role) {
-            if ($role->name === $selectedRoleName) {
-                $selectedRole = $role;
-                break;
-            }
-        }
-
-        if ($selectedRole === null) {
-            throw new \RuntimeException('Failed to find selected role');
-        }
-
-        // Save to config
-        $this->getConfigStorage()->set('user.defaultRole.id', $selectedRole->id);
-        $io->info("Default role set to: {$selectedRole->name}");
-
-        return $selectedRole;
+        return $user->roles;
     }
 
     /**

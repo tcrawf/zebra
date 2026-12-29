@@ -21,15 +21,19 @@ use Tcrawf\Zebra\Track\Track;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Role\RoleInterface;
+use Tcrawf\Zebra\Tests\Helper\HomeEnvironmentTrait;
+use Tcrawf\Zebra\Tests\Helper\TestEntityFactory;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 use Tcrawf\Zebra\Uuid\Uuid;
 use Tcrawf\Zebra\Uuid\UuidInterface;
-use bovigo\vfs\vfsStream;
-use bovigo\vfs\vfsStreamDirectory;
+use org\bovigo\vfs\vfsStream;
+use org\bovigo\vfs\vfsStreamDirectory;
 
 class TrackTest extends TestCase
 {
+    use HomeEnvironmentTrait;
+
     private vfsStreamDirectory $root;
     private string $testHomeDir;
     private FrameRepositoryInterface&MockObject $frameRepository;
@@ -50,7 +54,7 @@ class TrackTest extends TestCase
         $this->allocateUnusedForTest = null;
         $this->root = vfsStream::setup('test');
         $this->testHomeDir = $this->root->url();
-        putenv('HOME=' . $this->testHomeDir);
+        $this->setupHomeEnvironment($this->testHomeDir);
 
         $this->frameRepository = $this->createMock(FrameRepositoryInterface::class);
         $this->frameRepository
@@ -60,6 +64,7 @@ class TrackTest extends TestCase
             });
         $this->config = new ConfigFileStorage();
         $this->projectRepository = $this->createMock(ProjectRepositoryInterface::class);
+        $this->projectRepository->method('getByActivityId')->willReturn(TestEntityFactory::createProject());
         $this->userRepository = $this->createMock(UserRepositoryInterface::class);
         $timezoneFormatter = new TimezoneFormatter();
         $this->track = new Track(
@@ -76,7 +81,7 @@ class TrackTest extends TestCase
 
     protected function tearDown(): void
     {
-        putenv('HOME');
+        $this->restoreHomeEnvironment();
     }
 
     /**
@@ -269,10 +274,6 @@ class TrackTest extends TestCase
             ->expects($this->once())
             ->method('getCurrent')
             ->willReturn(null);
-
-        $this->frameRepository
-            ->expects($this->never())
-            ->method('all');
 
         $this->userRepository
             ->expects($this->never())

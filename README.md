@@ -7,7 +7,7 @@ Zebra helps you track time spent on activities, which belong to projects. It sup
 ## About
 
 This library is based on [Watson](https://github.com/jazzband/Watson), a wonderful Python-based CLI time tracking tool.
-Zebra written as a PHP port/reimplementation in order to provide additional zebra specific features.
+Zebra is a PHP port/reimplementation that adds Zebra-specific features.
 Pull requests are welcome!
 
 **Note**: Zebra is intended for use by employees of Liip, who have access to Zebra, Liip's proprietary management system.
@@ -17,6 +17,7 @@ Pull requests are welcome!
 - **Time Tracking**: Start, stop, and manage time tracking sessions (frames)
 - **Project Management**: Support for both local and Zebra API projects
 - **Activity Tracking**: Track time against activities (activities belong to projects)
+- **Task Management**: Keep a to-do list with due dates and issue tags
 - **Timesheet Management**: Create, edit, list, sync, and manage timesheet entries
 - **Reporting**: Generate reports and aggregate time spent by project and day
 - **Frame Management**: Add, edit, remove, and view time tracking frames
@@ -29,24 +30,24 @@ Pull requests are welcome!
 ## Requirements
 
 - PHP 8.4 or higher
-- Composer (for development)
-- Zebra API token (for remote project synchronization)
-- Valid timezone identifier
+- Composer
+- Zebra API token (for synchronization with the Zebra API)
+
+The development dependencies also require the PCOV extension (see [Testing](#testing)). Without it, add `--ignore-platform-req=ext-pcov` to the Composer commands below.
 
 ## Installation
 
 ### Via Composer (Packagist)
 
-**Note**: This package is currently in alpha. To install via Composer, you must specify the stability level:
-
 ```bash
-composer create-project tcrawf/zebra --stability=alpha
+composer create-project tcrawf/zebra
+cd zebra
 ```
 
 Or specify a specific version:
 
 ```bash
-composer create-project tcrawf/zebra:1.0.6-alpha
+composer create-project tcrawf/zebra:1.0.0
 ```
 
 ### From Source
@@ -64,7 +65,9 @@ cd zebra
 composer install
 ```
 
-3. Install the PHAR to your system (optional, but highly recommended):
+### Install the PHAR
+
+Install the PHAR to your system (optional, but highly recommended):
 
 ```bash
 ./bin/zebra install
@@ -77,17 +80,32 @@ This will build the PHAR (if needed) and install the `zebra` executable to:
 
 Make sure the install directory is in your PATH.
 
+### Updating
+
+Update an installed PHAR to the latest [release](https://github.com/tcrawf/zebra/releases):
+
+```bash
+zebra self-update          # download and install the latest release
+zebra self-update --check  # only check whether there is a newer one
+```
+
+The download is compared with the checksum that GitHub publishes for it and started once before it replaces the installed file. If anything fails, the installed version stays in place.
+
+`self-update` was added after version 1.0.0. To update an older installation, or to install unreleased changes, update the source and run `./bin/zebra install` again.
+
 ### Configuration
 
-Zebra requires three environment variables:
+Zebra uses three environment variables:
 
 1. **ZEBRA_TOKEN**: Your Zebra API authentication token
-2. **ZEBRA_BASE_URI**: The base URI for the Zebra API (e.g., `https://api.example.com`)
-3. **TZ**: Your timezone identifier (e.g., `Europe/Zurich`, `America/New_York`)
+2. **ZEBRA_BASE_URI**: The base URI for the Zebra API (e.g., `https://api.example.com`). It must use `https`, except for `localhost`, `127.0.0.1` and `[::1]`.
+3. **TZ**: Your timezone identifier (e.g., `Europe/Zurich`, `America/New_York`). Defaults to `Europe/Zurich` with a warning.
 
 You can set these in one of two ways:
 
-#### Option 1: Environment Variables
+#### Option 1: Environment Variables (recommended)
+
+Add these lines to your shell profile:
 
 ```bash
 export ZEBRA_TOKEN=your_token_here
@@ -97,7 +115,7 @@ export TZ=Europe/Zurich
 
 #### Option 2: .env File
 
-Create a `.env` file in the project root:
+Create a `.env` file:
 
 ```env
 ZEBRA_TOKEN=your_token_here
@@ -105,7 +123,14 @@ ZEBRA_BASE_URI=https://api.example.com
 TZ=Europe/Zurich
 ```
 
-**Note**: Environment variables take precedence over `.env` file values.
+Where Zebra looks for the file depends on how you run it:
+
+- `bin/zebra`: in the project root
+- Installed PHAR: `~/.config/zebra/.env`
+
+Environment variables take precedence over `.env` file values. Zebra reads only its own settings from the file and ignores all others.
+
+The PHAR does not read a `.env` file from the current directory, because a file in a directory you do not trust could redirect API requests, including your token, to another server. The file contains your token, so make it readable for you only: `chmod 600 ~/.config/zebra/.env`.
 
 For a list of valid timezone identifiers, see: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
 
@@ -113,22 +138,43 @@ For a list of valid timezone identifiers, see: https://en.wikipedia.org/wiki/Lis
 
 Zebra provides a command-line interface for tracking time. Activities belong to projects, and you track time against activities.
 
+### Quick Start
+
+```bash
+# First-time setup: choose your user and default role, then load projects and activities
+zebra user --init
+zebra refresh
+
+# Track time
+zebra start my_activity +"ABC-123: Fix the login form"
+zebra status
+zebra stop
+
+# Review the day, turn it into timesheets and send them to Zebra
+zebra log --day
+zebra timesheet:from-frames --dry-run
+zebra timesheet:from-frames
+zebra timesheet:push
+```
+
 ### Available Commands
 
 #### Time Tracking
 
-- **start** - Start tracking time for an activity
+- **start** - Start tracking time for an activity (`--stop` stops the running one at the same time)
 - **stop** - Stop the currently running time tracking session
 - **status** - Display the current tracking status
 - **cancel** - Cancel the last start command (time will not be recorded)
-- **restart** - Restart tracking time for a previously stopped activity
-- **add** - Add time to an activity that was not tracked live
+- **restart** - Restart tracking time for a previously stopped activity (`--stop` as for `start`)
+- **add** - Add time to an activity that was not tracked live (`--force` allows overlapping times)
+
+The description follows the activity and starts with a `+`: `zebra start my_activity +Fix the login`. Without an activity, Zebra uses the last one with the same issue keys: `zebra start "+ABC-123 more work"`.
 
 #### Frame Management
 
 - **frames** - Display all frame IDs
-- **edit** - Edit an existing frame
-- **remove** - Remove a frame
+- **edit** - Edit an existing frame (`--force` allows overlapping times)
+- **remove** - Remove a frame (scripts need `--force`, because there is no confirmation)
 
 #### Project & Activity Management
 
@@ -136,6 +182,14 @@ Zebra provides a command-line interface for tracking time. Activities belong to 
 - **activities** - Display all available activities or add/edit a local activity
 - **delete-project** - Delete a local project
 - **delete-activity** - Delete a local activity
+
+#### Task Management
+
+- **task:create** - Create a new task
+- **task:list** - List tasks (completed tasks are hidden by default; `--due-before` with a date includes that day)
+- **task:edit** - Edit an existing task
+- **task:complete** - Mark a task as completed
+- **task:delete** - Delete a task
 
 #### Timesheet Management
 
@@ -146,13 +200,39 @@ Zebra provides a command-line interface for tracking time. Activities belong to 
 - **timesheet:push** - Push local timesheets to Zebra API
 - **timesheet:pull** - Pull timesheets from Zebra API
 - **timesheet:delete** - Delete a timesheet entry
-- **timesheet:merge** - Merge multiple timesheet entries
+- **timesheet:merge** - Merge multiple timesheet entries of the same day
+
+Hours are written as `1.5` or `1,5`, in steps of 0.25. `timesheet:edit`, `timesheet:delete`, `timesheet:push` and
+`timesheet:pull` accept a UUID, its first characters (at least four), or a position (`1` is the latest timesheet).
+
+`timesheet:from-frames` creates one timesheet for each combination of activity, issue keys and role.
+
+If a timesheet was changed both locally and in Zebra, `timesheet:push` and `timesheet:pull` report a conflict, keep both
+versions and exit with an error. Choose the version to use:
+
+```bash
+zebra timesheet:pull <uuid> --force              # replace the local version with the one of Zebra
+zebra timesheet:push <uuid> --force --overwrite  # replace the version in Zebra with the local one
+```
+
+`--force` alone skips the questions. `timesheet:push --force` does not overwrite changes that were made in Zebra, but
+`timesheet:pull --force` replaces local changes that were not pushed yet.
 
 #### Reporting
 
 - **report** - Display a report of time spent on each project
 - **aggregate** - Display a report aggregated by day
 - **log** - Display each recorded session during a given timespan
+
+All three commands share these options:
+
+- `--project` and `--ignore-project` accept a name, a unique part of a name, an ID or a UUID, also of closed projects. A value that matches no project or several projects is an error.
+- `--current` includes the running frame. `report` and `aggregate` count its time until now.
+- `--csv` and `--json` print times in your local time zone. Durations are in seconds.
+
+`report --csv` lists the same time per project, per activity and per issue key. The last column, `level`, contains `project`, `activity` or `issue_key`. Add up the rows of one level only.
+
+Warnings and errors are printed to stderr. The pager only opens if the output is a terminal.
 
 #### User & Configuration
 
@@ -163,13 +243,17 @@ Zebra provides a command-line interface for tracking time. Activities belong to 
 
 #### Backup & Restore
 
-- **backup** - Backup frames, timesheets, and local projects (automatic daily backups enabled)
-- **restore** - Restore from a backup
-- **delete-backup** - Delete a backup
+- **backup** - Backup frames, timesheets, local projects, tasks, the configuration and the running frame (automatic daily backups enabled)
+- **restore** - Restore from a backup (`--type=frames`, `timesheets`, `local-projects`, `tasks`, `config` or `current-frame`)
+- **delete-backup** - Delete a backup, or all backups older than a number of days (`--older-than=30`). The newest backup of each type is always kept.
 
-#### Installation
+#### Installation & Maintenance
 
 - **install** - Build and install the zebra PHAR to a platform-appropriate directory
+- **self-update** - Update the installed PHAR to the latest release (`--check` only checks)
+- **completion** - Dump the shell completion script
+- **migrate-frames** - Migrate frames from the old storage format
+- **migrate-timesheets** - Migrate timesheets from the old storage format
 
 ### Getting Help
 
@@ -245,6 +329,7 @@ zebra/
 ├── bin/                 # CLI entry points
 ├── src/                 # Source code
 │   ├── Activity/        # Activity domain
+│   ├── Backup/          # Backup and restore of the data files
 │   ├── Cache/           # Cache management
 │   ├── Client/          # HTTP client and API exceptions
 │   ├── Command/         # CLI commands
@@ -256,9 +341,11 @@ zebra/
 │   ├── Project/         # Project domain
 │   ├── Report/          # Reporting services
 │   ├── Role/            # Role domain
+│   ├── Task/            # Task domain
 │   ├── Timesheet/       # Timesheet domain
 │   ├── Timezone/        # Timezone formatting
 │   ├── Track/           # Time tracking logic
+│   ├── Update/          # Self-update of the PHAR
 │   ├── User/            # User domain
 │   └── Uuid/            # UUID handling
 ├── tests/               # Test suite
@@ -319,6 +406,8 @@ Run the test suite:
 composer run test
 ```
 
+The tests use a temporary home directory, so they never touch your own data in `~/.zebra`.
+
 Generate test coverage report:
 
 ```bash
@@ -327,11 +416,7 @@ composer run test-coverage
 
 Coverage report will be generated in `coverage/` directory.
 
-**Note:** Code coverage requires a PHP coverage driver to be installed. PHPUnit supports:
-
-- **PCOV** (recommended for performance)
-- **Xdebug**
-- **phpdbg**
+**Note:** Code coverage requires a PHP coverage driver, either **PCOV** (recommended for performance) or **Xdebug**.
 
 Install PCOV (recommended):
 
@@ -363,6 +448,14 @@ After installation, restart your PHP CLI or ensure the extension is enabled in y
 4. **Run Tests**: Run `composer run test` to ensure all tests pass
 5. **Test Coverage**: Run `composer run test-coverage` to generate coverage reports
 6. **Static Analysis**: Run `composer run phpstan` to catch type errors
+7. **Security**: Run `composer audit` to check the dependencies for known vulnerabilities
+
+### Releasing
+
+1. Set the new version in `src/Version.php` and merge it to `main`
+2. Tag that commit with the same version and push the tag: `git tag v1.2.3 && git push origin v1.2.3`
+
+The [release workflow](.github/workflows/release.yml) then runs the tests, builds the PHAR and publishes it as `zebra.phar` in the GitHub release, where `zebra self-update` finds it.
 
 ## Dependencies
 
@@ -381,13 +474,16 @@ After installation, restart your PHP CLI or ensure the extension is enabled in y
 - **slevomat/coding-standard**: Additional code style rules
 - **humbug/box**: PHAR building tool
 - **mikey179/vfsstream**: Virtual filesystem for testing
+- **roave/security-advisories**: Blocks the installation of packages with known vulnerabilities
 
 ## Configuration Storage
 
 - **Application Config**: `~/.config/zebra/config.json`
 - **Cache**: `~/.cache/zebra/` (managed automatically)
-- **Frame Storage**: `~/.zebra/` (managed automatically)
-- **Timesheet Storage**: `~/.zebra/timesheets.json` (managed automatically)
+- **Frames**: `~/.zebra/frames.json` and `~/.zebra/current_frame.json` (managed automatically)
+- **Timesheets**: `~/.zebra/timesheets.json` (managed automatically)
+- **Local Projects**: `~/.zebra/local-projects.json` (managed automatically)
+- **Tasks**: `~/.zebra/tasks.json` (managed automatically)
 - **Backups**: `~/.zebra/backups/` (managed automatically)
 
 ## Timezone Handling
@@ -418,25 +514,32 @@ If you see a warning about Xdebug being enabled, you can:
 
 If you get errors about missing `ZEBRA_TOKEN`, `ZEBRA_BASE_URI`, or `TZ`:
 
-1. Check that your `.env` file exists in the project root
-2. Verify the variables are set correctly
-3. Ensure environment variables are exported in your shell
+1. Ensure the variables are exported in your shell (`echo $ZEBRA_BASE_URI`)
+2. If you use a `.env` file, check that it is in the right place (see [Configuration](#configuration))
 
-**Note**: The application will start without `ZEBRA_TOKEN` or `ZEBRA_BASE_URI`, but will warn when these are needed for API requests. This is a security precaution to prevent accidental API calls.
+**Note**: The application starts without `ZEBRA_TOKEN` or `ZEBRA_BASE_URI`, but prints a warning, and commands that need the API will fail.
 
 ### PHAR Execution Issues
 
 If running from PHAR:
 
 - Ensure the PHAR file has execute permissions: `chmod +x build/zebra`
-- The `.env` file should be in the current working directory when running the PHAR
+- Export the environment variables, or put them into `~/.config/zebra/.env`
+
+### Damaged Data Files
+
+If a command stops with the message that a file is damaged, Zebra could not read one of its data files. It leaves the file unchanged, so that nothing gets lost. Repair the JSON by hand, or restore your data with `zebra restore`.
 
 ### Backup Issues
 
 - Backups are automatically created daily when you run any command
 - Manual backups can be created with `zebra backup`
-- Use `zebra restore` to restore from a backup
-- Backup files are stored in `~/.zebra/backups/`
+- If a data file is damaged, the automatic backup is incomplete and Zebra shows a warning until you repair or restore the file
+- Use `zebra restore` to restore from a backup, for example `zebra restore --type=frames`. Zebra first makes a backup of the current file.
+- Restored timesheets keep their link to Zebra if they were pushed after the backup. Read the warnings before the next push, because some entries may already be in Zebra.
+- A running frame can only be restored when no other frame is running
+- Backup files are stored in `~/.zebra/backups/` with names like `frames-2025-01-31_08-00-00-UTC.json`
+- Before a migration of old data, Zebra also makes a backup
 
 ## License
 

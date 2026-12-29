@@ -21,6 +21,7 @@ use Tcrawf\Zebra\Command\Trait\ActivityResolutionTrait;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Project\ProjectInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
+use Tcrawf\Zebra\Project\ProjectResolver;
 
 class ActivitiesCommand extends Command
 {
@@ -69,7 +70,12 @@ class ActivitiesCommand extends Command
                 'Activity description. For add, defaults to empty if not provided. ' .
                 'For edit, only updates if provided.'
             )
-            ->addOption('alias', null, InputOption::VALUE_REQUIRED, 'Activity alias (for add) or new alias (for edit)')
+            ->addOption(
+                'alias',
+                null,
+                InputOption::VALUE_REQUIRED,
+                'Activity alias (for add) or new alias (for edit, an empty value removes it)'
+            )
             ->addOption('name', null, InputOption::VALUE_REQUIRED, 'New activity name (for edit only)')
             ->addOption('local', 'l', InputOption::VALUE_NONE, 'List only local activities');
     }
@@ -130,15 +136,20 @@ class ActivitiesCommand extends Command
 
         foreach ($activities as $item) {
             $activity = $item['activity'];
-            $projectName = $item['projectName'];
+            $projectName = PlainText::format($item['projectName']);
+            $activityName = PlainText::format($activity->name);
             $activityId = $activity->entityKey->toString();
 
             if ($activity->alias !== null) {
-                $io->writeln(
-                    sprintf('[%s] %s - %s (%s)', $activityId, $projectName, $activity->name, $activity->alias)
-                );
+                $io->writeln(sprintf(
+                    '[%s] %s - %s (%s)',
+                    $activityId,
+                    $projectName,
+                    $activityName,
+                    PlainText::format($activity->alias)
+                ));
             } else {
-                $io->writeln(sprintf('[%s] %s - %s', $activityId, $projectName, $activity->name));
+                $io->writeln(sprintf('[%s] %s - %s', $activityId, $projectName, $activityName));
             }
         }
 
@@ -165,7 +176,7 @@ class ActivitiesCommand extends Command
 
         if ($projectName === null || $projectName === '') {
             // No project specified, prompt user to select from local projects
-            $project = $this->promptForLocalProject($io);
+            $project = $this->promptForLocalProject($input, $io);
             if ($project === null) {
                 return Command::FAILURE;
             }
@@ -189,21 +200,21 @@ class ActivitiesCommand extends Command
             );
 
             $io->success('Activity created successfully.');
-            $io->writeln(sprintf('Activity: %s', $activity->name));
-            $io->writeln(sprintf('Project: %s', $project->name));
+            $io->writeln(sprintf('Activity: %s', PlainText::format($activity->name)));
+            $io->writeln(sprintf('Project: %s', PlainText::format($project->name)));
             if ($activity->alias !== null) {
-                $io->writeln(sprintf('Alias: %s', $activity->alias));
+                $io->writeln(sprintf('Alias: %s', PlainText::format($activity->alias)));
             }
             if ($activity->description !== '') {
-                $io->writeln(sprintf('Description: %s', $activity->description));
+                $io->writeln(sprintf('Description: %s', PlainText::format($activity->description)));
             }
 
             return Command::SUCCESS;
         } catch (InvalidArgumentException $e) {
-            $io->error($e->getMessage());
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }
@@ -223,26 +234,31 @@ class ActivitiesCommand extends Command
         );
 
         if (empty($localProjects)) {
-            $io->error("No local project found matching '{$projectName}'.");
+            $io->error(sprintf(
+                "No local project found matching '%s'.",
+                PlainText::removeControlSequences($projectName)
+            ));
             return null;
         }
 
         // If exact match found, return it
         foreach ($localProjects as $project) {
-            if (strcasecmp(trim($project->name), trim($projectName)) === 0) {
+            if (ProjectResolver::isSameName($project->name, $projectName)) {
                 return $project;
             }
         }
 
-        // If multiple matches, return the first one (they're already sorted)
         if (count($localProjects) === 1) {
             return reset($localProjects);
         }
 
         // Multiple matches - show error with suggestions
-        $io->error("Multiple local projects found matching '{$projectName}':");
+        $io->error(sprintf(
+            "Multiple local projects found matching '%s':",
+            PlainText::removeControlSequences($projectName)
+        ));
         foreach ($localProjects as $project) {
-            $io->writeln(sprintf('  - %s', $project->name));
+            $io->writeln(sprintf('  - %s', PlainText::format($project->name)));
         }
         $io->writeln('Please specify the exact project name.');
 
@@ -253,7 +269,7 @@ class ActivitiesCommand extends Command
      * Prompt user to select a local project from a list.
      * Returns null if no local projects are available.
      */
-    private function promptForLocalProject(SymfonyStyle $io): ?ProjectInterface
+    private function promptForLocalProject(InputInterface $input, SymfonyStyle $io): ?ProjectInterface
     {
         // Get all local projects
         $allProjects = $this->projectRepository->all([]);
@@ -267,6 +283,11 @@ class ActivitiesCommand extends Command
             return null;
         }
 
+        if (!$input->isInteractive()) {
+            $io->error('The project is missing. Use --project with the name of a local project.');
+            return null;
+        }
+
         // Sort projects by name
         usort($localProjects, static fn($a, $b) => strcasecmp($a->name, $b->name));
 
@@ -276,7 +297,12 @@ class ActivitiesCommand extends Command
 
         foreach ($localProjects as $project) {
             $statusLabel = $project->status === 1 ? '(active)' : '(inactive)';
-            $displayName = sprintf('%s %s', $project->name, $statusLabel);
+            $displayName = sprintf(
+                '%s %s [%s]',
+                PlainText::format($project->name),
+                $statusLabel,
+                $project->entityKey->toString()
+            );
             $projectOptions[] = $displayName;
             $projectMap[$displayName] = $project;
         }
@@ -304,37 +330,41 @@ class ActivitiesCommand extends Command
         // Resolve activity using the trait method
         $activity = $this->resolveActivity($activityIdentifier, $io);
         if ($activity === null) {
-            $io->error("Activity '{$activityIdentifier}' not found.");
+            $io->error(sprintf("Activity '%s' not found.", PlainText::removeControlSequences($activityIdentifier)));
             return Command::FAILURE;
         }
 
         // Only allow editing local activities
         if ($activity->entityKey->source !== EntitySource::Local) {
-            $io->error("Cannot edit activity '{$activity->name}': only local activities can be edited.");
+            $io->error(sprintf(
+                "Cannot edit activity '%s': only local activities can be edited.",
+                PlainText::removeControlSequences($activity->name)
+            ));
             return Command::FAILURE;
         }
 
         // Get new values from options (null means don't change)
         $name = $input->getOption('name');
         $description = $input->getOption('description'); // null if not provided
-        $aliasOption = $input->getOption('alias'); // null if not provided
-
-        // Handle alias: if explicitly provided (even as empty string), use it
-        // For clearing alias, user can pass --alias "" or just --alias with empty value
-        $alias = null;
-        if ($aliasOption !== null) {
-            // If option was provided, use it (empty string means clear alias)
-            $alias = trim($aliasOption) === '' ? null : $aliasOption;
-        }
+        $alias = $input->getOption('alias'); // null if not provided, an empty string removes the alias
 
         // If no options provided, prompt interactively for values
-        if ($name === null && $description === null && $aliasOption === null) {
-            $io->writeln(sprintf('Editing activity: %s (%s)', $activity->name, $activity->entityKey->toString()));
+        if ($name === null && $description === null && $alias === null) {
+            if (!$input->isInteractive()) {
+                $io->error('Nothing to change. Use --name, --description or --alias.');
+                return Command::FAILURE;
+            }
+
+            $io->writeln(sprintf(
+                'Editing activity: %s (%s)',
+                PlainText::format($activity->name),
+                $activity->entityKey->toString()
+            ));
             $io->writeln('');
 
             // Prompt for name
             $nameQuestion = new Question(
-                sprintf('Activity name [%s]: ', $activity->name),
+                sprintf('Activity name [%s]: ', PlainText::format($activity->name)),
                 $activity->name
             );
             $name = $io->askQuestion($nameQuestion);
@@ -344,7 +374,7 @@ class ActivitiesCommand extends Command
 
             // Prompt for description
             $descriptionQuestion = new Question(
-                sprintf('Description [%s]: ', $activity->description ?: '(empty)'),
+                sprintf('Description [%s]: ', PlainText::format($activity->description) ?: '(empty)'),
                 $activity->description
             );
             $description = $io->askQuestion($descriptionQuestion);
@@ -354,16 +384,10 @@ class ActivitiesCommand extends Command
 
             // Prompt for alias
             $aliasQuestion = new Question(
-                sprintf('Alias [%s]: ', $activity->alias ?: '(none)'),
+                sprintf('Alias [%s]: ', PlainText::format($activity->alias) ?: '(none)'),
                 $activity->alias
             );
             $alias = $io->askQuestion($aliasQuestion);
-            // Allow empty string to clear alias
-            if ($alias === null) {
-                $alias = $activity->alias; // Keep existing if null
-            } elseif (trim($alias) === '') {
-                $alias = null; // Clear alias if empty string
-            }
         }
 
         try {
@@ -375,20 +399,20 @@ class ActivitiesCommand extends Command
             );
 
             $io->success('Activity updated successfully.');
-            $io->writeln(sprintf('Activity: %s', $updatedActivity->name));
+            $io->writeln(sprintf('Activity: %s', PlainText::format($updatedActivity->name)));
             if ($updatedActivity->alias !== null) {
-                $io->writeln(sprintf('Alias: %s', $updatedActivity->alias));
+                $io->writeln(sprintf('Alias: %s', PlainText::format($updatedActivity->alias)));
             }
             if ($updatedActivity->description !== '') {
-                $io->writeln(sprintf('Description: %s', $updatedActivity->description));
+                $io->writeln(sprintf('Description: %s', PlainText::format($updatedActivity->description)));
             }
 
             return Command::SUCCESS;
         } catch (InvalidArgumentException $e) {
-            $io->error($e->getMessage());
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }
@@ -399,5 +423,13 @@ class ActivitiesCommand extends Command
         if ($input->getOption('edit') && $input->mustSuggestArgumentValuesFor('name')) {
             $this->autocompletion->suggest($input, $suggestions);
         }
+    }
+
+    /**
+     * Activities of closed projects can be edited.
+     */
+    protected function shouldIncludeInactiveProjects(): bool
+    {
+        return true;
     }
 }

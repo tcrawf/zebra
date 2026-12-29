@@ -13,16 +13,21 @@ use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\FileStorage\FileStorageInterface;
 use Tcrawf\Zebra\Role\Role;
+use Tcrawf\Zebra\Tests\Helper\HomeEnvironmentTrait;
+use Tcrawf\Zebra\Tests\Helper\StorageMockTrait;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepository;
 use Tcrawf\Zebra\Timesheet\TimesheetFactory;
 use Tcrawf\Zebra\Timesheet\TimesheetFileStorageFactoryInterface;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 use Tcrawf\Zebra\Uuid\Uuid;
-use bovigo\vfs\vfsStream;
-use bovigo\vfs\vfsStreamDirectory;
+use org\bovigo\vfs\vfsStream;
+use org\bovigo\vfs\vfsStreamDirectory;
 
 class LocalTimesheetRepositoryTest extends TestCase
 {
+    use HomeEnvironmentTrait;
+    use StorageMockTrait;
+
     private vfsStreamDirectory $root;
     private string $testHomeDir;
     private TimesheetFileStorageFactoryInterface&MockObject $storageFactory;
@@ -36,9 +41,9 @@ class LocalTimesheetRepositoryTest extends TestCase
     {
         $this->root = vfsStream::setup('test');
         $this->testHomeDir = $this->root->url();
-        putenv('HOME=' . $this->testHomeDir);
+        $this->setupHomeEnvironment($this->testHomeDir);
 
-        $this->storage = $this->createMock(FileStorageInterface::class);
+        $this->storage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(TimesheetFileStorageFactoryInterface::class);
         $this->storageFactory
             ->method('create')
@@ -117,7 +122,7 @@ class LocalTimesheetRepositoryTest extends TestCase
 
     protected function tearDown(): void
     {
-        putenv('HOME');
+        $this->restoreHomeEnvironment();
     }
 
     public function testSave(): void
@@ -409,7 +414,7 @@ class LocalTimesheetRepositoryTest extends TestCase
             []
         );
 
-        $storage = $this->createMock(FileStorageInterface::class);
+        $storage = $this->createStorageMock();
         $storage
             ->expects($this->once())
             ->method('read')
@@ -582,7 +587,7 @@ class LocalTimesheetRepositoryTest extends TestCase
             ['frame2']
         );
 
-        $storage = $this->createMock(FileStorageInterface::class);
+        $storage = $this->createStorageMock();
         $storage
             ->expects($this->once())
             ->method('read')

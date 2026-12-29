@@ -75,7 +75,7 @@ class MigrateFramesCommand extends Command
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error(sprintf('Migration failed: %s', $e->getMessage()));
+            $io->error(sprintf('Migration failed: %s', PlainText::removeControlSequences($e->getMessage())));
             return Command::FAILURE;
         }
     }

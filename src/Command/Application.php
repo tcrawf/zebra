@@ -6,7 +6,9 @@ namespace Tcrawf\Zebra\Command;
 
 use Symfony\Component\Console\Application as SymfonyApplication;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Question\ConfirmationQuestion;
 use Symfony\Component\Console\Style\SymfonyStyle;
@@ -54,6 +56,7 @@ use Tcrawf\Zebra\Command\Task\ListCommand as TaskListCommand;
 use Tcrawf\Zebra\Task\TaskFileStorageFactory;
 use Tcrawf\Zebra\Task\TaskRepository;
 use Tcrawf\Zebra\Task\TaskRepositoryInterface;
+use Tcrawf\Zebra\Update\SelfUpdater;
 use Tcrawf\Zebra\User\UserApiService;
 use Tcrawf\Zebra\User\UserApiServiceInterface;
 use Tcrawf\Zebra\User\UserRepository;
@@ -104,10 +107,8 @@ class Application extends SymfonyApplication
         $this->projectRepository = new ProjectRepository($localProjectRepository, $this->zebraProjectRepository);
 
         // Initialize activity repositories
-        // Note: LocalActivityRepository is created with null FrameRepository to avoid circular dependency
-        // LocalActivityRepository.getFrames() will return empty array if FrameRepository is null (handled gracefully)
         $zebraActivityRepository = new ZebraActivityRepository($this->zebraProjectRepository);
-        $localActivityRepository = new LocalActivityRepository($localProjectRepository, null);
+        $localActivityRepository = new LocalActivityRepository($localProjectRepository);
         $this->activityRepository = new ActivityRepository($localActivityRepository, $zebraActivityRepository);
 
         // Initialize frame repository with activity repository and user repository
@@ -117,6 +118,8 @@ class Application extends SymfonyApplication
             $this->activityRepository,
             $this->userRepository
         );
+        // Set afterwards because the frame repository itself needs the activity repositories
+        $localActivityRepository->setFrameRepository($this->frameRepository);
         $this->timezoneFormatter = new TimezoneFormatter();
         $this->reportService = new ReportService($this->projectRepository, $this->timezoneFormatter);
 
@@ -182,7 +185,7 @@ class Application extends SymfonyApplication
                 $this->activityOrProjectAutocompletion
             )
         );
-        $this->addCommand(new StopCommand($this->track));
+        $this->addCommand(new StopCommand($this->track, $this->frameRepository));
         $this->addCommand(new StatusCommand($this->track, $this->timezoneFormatter, $this->projectRepository));
         $this->addCommand(new CancelCommand($this->track));
         $this->addCommand(
@@ -190,7 +193,9 @@ class Application extends SymfonyApplication
                 $this->track,
                 $this->frameRepository,
                 $this->frameAutocompletion,
-                $this->timezoneFormatter
+                $this->timezoneFormatter,
+                $this->userRepository,
+                $this->configStorage
             )
         );
         $this->addCommand(
@@ -238,12 +243,22 @@ class Application extends SymfonyApplication
                 $this->activityRepository,
                 $this->userRepository,
                 $this->frameAutocompletion,
+                $this->projectRepository,
+                $this->timesheetRepository
+            )
+        );
+        $this->addCommand(
+            new RemoveCommand($this->frameRepository, $this->frameAutocompletion, $this->timesheetRepository)
+        );
+        $this->addCommand(new ConfigCommand($this->configStorage));
+        $this->addCommand(
+            new ReportCommand(
+                $this->frameRepository,
+                $this->reportService,
+                $this->timezoneFormatter,
                 $this->projectRepository
             )
         );
-        $this->addCommand(new RemoveCommand($this->frameRepository, $this->frameAutocompletion));
-        $this->addCommand(new ConfigCommand($this->configStorage));
-        $this->addCommand(new ReportCommand($this->frameRepository, $this->reportService));
         $this->addCommand(
             new AggregateCommand(
                 $this->frameRepository,
@@ -261,6 +276,7 @@ class Application extends SymfonyApplication
             )
         );
         $this->addCommand(new InstallCommand());
+        $this->addCommand(new SelfUpdateCommand(new SelfUpdater()));
         $this->addCommand(new UserCommand($this->userRepository, $this->configStorage));
         $this->addCommand(new RolesCommand($this->userRepository));
         $this->addCommand($this->backupCommand);
@@ -288,7 +304,6 @@ class Application extends SymfonyApplication
         $this->addCommand(
             new TimesheetFromFramesCommand(
                 $this->frameRepository,
-                $this->reportService,
                 $this->timesheetRepository
             )
         );
@@ -368,6 +383,19 @@ class Application extends SymfonyApplication
         );
     }
 
+    public function run(?InputInterface $input = null, ?OutputInterface $output = null): int
+    {
+        if ($input === null) {
+            $input = new ArgvInput(NegativeIndexArgument::normalize($_SERVER['argv'] ?? []));
+            // Nobody can answer a question if the input is /dev/null. Answers in a pipe or a file still work.
+            if (self::isStdinNullDevice()) {
+                $input->setInteractive(false);
+            }
+        }
+
+        return parent::run($input, $output);
+    }
+
     /**
      * Override doRun to check for daily backup before executing commands.
      *
@@ -383,9 +411,23 @@ class Application extends SymfonyApplication
         // Check for frame migration if needed
         // Always check if migration is needed, regardless of flag (in case data was restored or flag is incorrect)
         // Skip migration check for commands that don't need it or are called programmatically
-        $skipMigrationCheck = in_array(
+        // Commands that repair damaged data must work even if the data cannot be read
+        $skipMigrationCheck = $commandName === null || in_array(
             $commandName,
-            ['migrate-frames', 'migrate-timesheets', 'list', 'help', 'install', 'completion'],
+            [
+                'migrate-frames',
+                'migrate-timesheets',
+                'backup',
+                'restore',
+                'delete-backup',
+                'config',
+                'list',
+                'help',
+                'install',
+                'self-update',
+                'completion',
+                '_complete',
+            ],
             true
         );
         if (!$skipMigrationCheck) {
@@ -415,19 +457,17 @@ class Application extends SymfonyApplication
                     $io->info('Migrating frames...');
                     try {
                         $migratedCount = $migrationService->migrateFrames();
-                        $this->configStorage->set('frames.migrated', true);
                         $io->success(sprintf('Successfully migrated %d frame(s).', $migratedCount));
                     } catch (\Exception $e) {
-                        $io->error(sprintf('Migration failed: %s', $e->getMessage()));
+                        $io->error(
+                            sprintf('Migration failed: %s', PlainText::removeControlSequences($e->getMessage()))
+                        );
                         return Command::FAILURE;
                     }
                 } else {
                     $io->error('Migration required. Run "zebra migrate-frames" to migrate.');
                     return Command::FAILURE;
                 }
-            } else {
-                // No migration needed, set flag to true
-                $this->configStorage->set('frames.migrated', true);
             }
 
             // Check for timesheet migration if needed
@@ -460,35 +500,44 @@ class Application extends SymfonyApplication
                     $io->info('Migrating timesheets...');
                     try {
                         $migratedCount = $timesheetMigrationService->migrateTimesheets();
-                        $this->configStorage->set('timesheets.migrated', true);
                         $io->success(sprintf('Successfully migrated %d timesheet(s).', $migratedCount));
                     } catch (\Exception $e) {
-                        $io->error(sprintf('Migration failed: %s', $e->getMessage()));
+                        $io->error(
+                            sprintf('Migration failed: %s', PlainText::removeControlSequences($e->getMessage()))
+                        );
                         return Command::FAILURE;
                     }
                 } else {
                     $io->error('Migration required. Run "zebra migrate-timesheets" to migrate.');
                     return Command::FAILURE;
                 }
-            } else {
-                // No migration needed, set flag to true
-                $this->configStorage->set('timesheets.migrated', true);
             }
         }
 
-        // Skip auto-backup if:
-        // 1. No command specified (showing help/list)
-        // 2. The backup command itself is being executed
-        // 3. The command is 'list' or 'help' (to avoid backup on every help request)
-        if ($commandName !== null && $commandName !== 'backup' && $commandName !== 'list' && $commandName !== 'help') {
+        // Skip the daily backup if no command is specified, for help and completion requests, and for the
+        // commands that manage backups themselves
+        $commandsWithoutBackup = ['backup', 'restore', 'list', 'help', 'completion', '_complete'];
+        if ($commandName !== null && !in_array($commandName, $commandsWithoutBackup, true)) {
             // Check if backup exists for today
             if (!$this->backupCommand->hasBackupForToday()) {
-                // Silently create backup for today
-                $this->backupCommand->executeSilently();
+                $errorOutput = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
+                $this->backupCommand->executeSilently($errorOutput);
             }
         }
 
         // Continue with normal command execution
         return parent::doRun($input, $output);
+    }
+
+    private static function isStdinNullDevice(): bool
+    {
+        if (!defined('STDIN') || !is_resource(STDIN) || stream_isatty(STDIN)) {
+            return false;
+        }
+
+        $status = fstat(STDIN);
+
+        // The null device is a character device that is not a terminal
+        return $status !== false && ($status['mode'] & 0170000) === 0020000;
     }
 }

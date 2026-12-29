@@ -6,6 +6,7 @@ namespace Tcrawf\Zebra\Frame;
 
 use Carbon\CarbonInterface;
 use Tcrawf\Zebra\Activity\ActivityInterface;
+use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
 use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Uuid\UuidInterface;
 
@@ -64,24 +65,42 @@ interface FrameRepositoryInterface
      * Filter frames based on multiple criteria.
      * All criteria are optional and can be combined.
      *
-     * @param array<int>|null $projectIds Filter by project IDs (via activity)
+     * @param array<EntityKeyInterface>|null $projectKeys Filter by projects (via activity)
      * @param array<string>|null $issueKeys Filter by issue keys
-     * @param array<int>|null $ignoreProjectIds Exclude frames with these project IDs
+     * @param array<EntityKeyInterface>|null $ignoreProjectKeys Exclude frames of these projects
      * @param array<string>|null $ignoreIssueKeys Exclude frames with these issue keys
      * @param CarbonInterface|int|string|null $from Start of date range (inclusive)
      * @param CarbonInterface|int|string|null $to End of date range (inclusive)
      * @param bool $includePartialFrames If true, include frames that partially overlap the date range
+     * @param bool $includeCurrent If true, the running frame is included if it meets the criteria
      * @return array<FrameInterface>
      */
     public function filter(
-        ?array $projectIds = null,
+        ?array $projectKeys = null,
         ?array $issueKeys = null,
-        ?array $ignoreProjectIds = null,
+        ?array $ignoreProjectKeys = null,
         ?array $ignoreIssueKeys = null,
         CarbonInterface|int|string|null $from = null,
         CarbonInterface|int|string|null $to = null,
-        bool $includePartialFrames = false
+        bool $includePartialFrames = false,
+        bool $includeCurrent = false
     ): array;
+
+    /**
+     * Find a completed or running frame that covers part of the same time as the given frame.
+     * Frames that only touch each other do not overlap. A running frame lasts until now.
+     *
+     * @param FrameInterface $frame The frame to compare, stored or not
+     * @return FrameInterface|null
+     */
+    public function findOverlapping(FrameInterface $frame): ?FrameInterface;
+
+    /**
+     * Get the UUIDs of the frames that all(), getByDateRange() or filter() left out because their data is damaged.
+     *
+     * @return array<string>
+     */
+    public function getUnreadableFrameUuids(): array;
 
     /**
      * Save the current (active) frame.
@@ -139,6 +158,7 @@ interface FrameRepositoryInterface
     /**
      * Get the last used role for a given activity.
      * Returns the role from the most recent completed frame (not active) for the activity.
+     * Skips roles that the user no longer has.
      *
      * @param ActivityInterface $activity The activity to find the last used role for
      * @return RoleInterface|null The last used role, or null if no frames exist for the activity

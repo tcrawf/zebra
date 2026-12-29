@@ -65,7 +65,7 @@ class RefreshCommand extends Command
             return Command::SUCCESS;
         } catch (ZebraApiException $e) {
             // Determine which fetch failed based on error message
-            $errorMessage = $e->getMessage();
+            $errorMessage = PlainText::format($e->getMessage());
             if (str_contains($errorMessage, 'user')) {
                 $io->error("Failed to fetch user data: {$errorMessage}");
             } elseif (str_contains($errorMessage, 'project')) {
@@ -75,7 +75,7 @@ class RefreshCommand extends Command
             }
             return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->error('An unexpected error occurred: ' . $e->getMessage());
+            $io->error('An unexpected error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }

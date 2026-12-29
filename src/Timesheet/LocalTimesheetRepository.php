@@ -8,8 +8,9 @@ use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use InvalidArgumentException;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
-use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
+use Tcrawf\Zebra\Uuid\Uuid;
+use Tcrawf\Zebra\Uuid\UuidInterface;
 
 /**
  * Repository for storing and retrieving local timesheets.
@@ -44,15 +45,22 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
      */
     public function save(TimesheetInterface $timesheet): void
     {
-        $timesheets = $this->loadFromStorage();
+        $payload = $timesheet->toArray();
 
-        // Check for duplicate zebraId (if timesheet has one)
-        $this->validateZebraIdUniqueness($timesheet, $timesheets);
+        $this->modifyStorage(function (array $timesheets) use ($timesheet, $payload): array {
+            // Check for duplicate zebraId (if timesheet has one)
+            $this->validateZebraIdUniqueness($timesheet, $timesheets);
 
-        // Store timesheet by UUID (will overwrite if UUID already exists)
-        $timesheets[$timesheet->uuid] = $timesheet->toArray();
+            // Store timesheet by UUID (will overwrite if UUID already exists)
+            $timesheets[$timesheet->uuid] = $payload;
 
-        $this->saveToStorage($timesheets);
+            return $timesheets;
+        });
+    }
+
+    public function allocateUnusedUuid(): UuidInterface
+    {
+        return Uuid::unused(array_keys($this->loadFromStorage()));
     }
 
     /**
@@ -241,22 +249,22 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
      */
     public function update(TimesheetInterface $timesheet): void
     {
-        $timesheets = $this->loadFromStorage();
+        $payload = $timesheet->toArray();
 
-        // Check if timesheet exists
-        if (!isset($timesheets[$timesheet->uuid])) {
-            throw new InvalidArgumentException(
-                "Cannot update timesheet: timesheet with UUID '{$timesheet->uuid}' does not exist."
-            );
-        }
+        $this->modifyStorage(function (array $timesheets) use ($timesheet, $payload): array {
+            if (!isset($timesheets[$timesheet->uuid])) {
+                throw new InvalidArgumentException(
+                    "Cannot update timesheet: timesheet with UUID '{$timesheet->uuid}' does not exist."
+                );
+            }
 
-        // Check for duplicate zebraId (if timesheet has one)
-        $this->validateZebraIdUniqueness($timesheet, $timesheets);
+            // Check for duplicate zebraId (if timesheet has one)
+            $this->validateZebraIdUniqueness($timesheet, $timesheets);
 
-        // Update the timesheet
-        $timesheets[$timesheet->uuid] = $timesheet->toArray();
+            $timesheets[$timesheet->uuid] = $payload;
 
-        $this->saveToStorage($timesheets);
+            return $timesheets;
+        });
     }
 
     /**
@@ -267,19 +275,17 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
      */
     public function remove(string $uuid): void
     {
-        $timesheets = $this->loadFromStorage();
+        $this->modifyStorage(static function (array $timesheets) use ($uuid): array {
+            if (!isset($timesheets[$uuid])) {
+                throw new InvalidArgumentException(
+                    "Cannot remove timesheet: timesheet with UUID '{$uuid}' does not exist."
+                );
+            }
 
-        // Check if timesheet exists
-        if (!isset($timesheets[$uuid])) {
-            throw new InvalidArgumentException(
-                "Cannot remove timesheet: timesheet with UUID '{$uuid}' does not exist."
-            );
-        }
+            unset($timesheets[$uuid]);
 
-        // Remove the timesheet
-        unset($timesheets[$uuid]);
-
-        $this->saveToStorage($timesheets);
+            return $timesheets;
+        });
     }
 
     /**
@@ -300,20 +306,7 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
             return Carbon::createFromTimestamp($value, 'Europe/Zurich');
         }
 
-        // Check if it's a date-only string (Y-m-d format) - these are stored as Europe/Zurich dates
-        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
-            // Parse as Europe/Zurich date to match API timezone
-            return Carbon::parse($value, 'Europe/Zurich')->startOfDay();
-        }
-
-        // Parse other strings in local timezone, then convert to Europe/Zurich
-        // This ensures strings without timezone info are interpreted in user's local timezone
-        static $timezoneFormatter = null;
-        if ($timezoneFormatter === null) {
-            $timezoneFormatter = new TimezoneFormatter();
-        }
-        $localParsed = $timezoneFormatter->parseLocalToUtc($value);
-        return $localParsed->setTimezone('Europe/Zurich');
+        return TimesheetDateHelper::parseDateString($value);
     }
 
     /**
@@ -406,15 +399,14 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
     }
 
     /**
-     * Save timesheets to storage file.
+     * Change the timesheets in the storage file while no other process can change them.
      *
-     * @param array<string, array<string, mixed>> $timesheets
+     * @param callable(array<string, array<string, mixed>>): array<string, array<string, mixed>> $change
      * @return void
      */
-    private function saveToStorage(array $timesheets): void
+    private function modifyStorage(callable $change): void
     {
-        $storage = $this->storageFactory->create($this->storageFilename);
-        $storage->write($timesheets);
+        $this->storageFactory->create($this->storageFilename)->modify($change);
     }
 
     /**

@@ -94,7 +94,7 @@ last_mapped_commit: ad45783744f89df5769afa272ec1a706185b21cc
 
 **Production / distribution:**
 
-- Packagist package `tcrawf/zebra`, alpha stability
+- Packagist package `tcrawf/zebra`, stable
 - Global install optional via PHAR to `~/.local/bin/zebra` (per README)
 
 ---

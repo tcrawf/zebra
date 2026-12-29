@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Command\Trait;
 
+use Symfony\Component\Console\Exception\MissingInputException;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Activity\ActivityInterface;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
+use Tcrawf\Zebra\Command\PlainText;
 use Tcrawf\Zebra\EntityKey\EntityKey;
-use Tcrawf\Zebra\EntityKey\EntitySource;
+use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
+use Tcrawf\Zebra\Exception\AmbiguousInputException;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 
 /**
@@ -25,6 +28,7 @@ trait ActivityResolutionTrait
      * @param string $identifier Activity alias, ID, or search string
      * @param SymfonyStyle $io
      * @return ActivityInterface|null
+     * @throws AmbiguousInputException If multiple matches are found and the input is not interactive
      */
     protected function resolveActivity(string $identifier, SymfonyStyle $io): ?ActivityInterface
     {
@@ -40,7 +44,7 @@ trait ActivityResolutionTrait
             try {
                 $entityKey = EntityKey::local($identifier);
                 $activity = $this->getActivityRepository()->get($entityKey);
-                if ($activity !== null) {
+                if ($activity !== null && $this->isSelectable($activity)) {
                     return $activity;
                 }
             } catch (\InvalidArgumentException $e) {
@@ -52,6 +56,17 @@ trait ActivityResolutionTrait
         if (ctype_digit($identifier)) {
             $entityKey = EntityKey::zebra((int) $identifier);
             $activity = $this->getActivityRepository()->get($entityKey);
+            if ($activity !== null && $this->isSelectable($activity)) {
+                return $activity;
+            }
+        }
+
+        // The repositories find activities by alias in active projects only
+        if ($this->shouldIncludeInactiveProjects()) {
+            $activity = array_find(
+                $this->getActivityRepository()->all(false),
+                static fn(ActivityInterface $activity): bool => $activity->alias === $identifier
+            );
             if ($activity !== null) {
                 return $activity;
             }
@@ -72,19 +87,37 @@ trait ActivityResolutionTrait
             }
         }
 
+        if ($this->shouldIncludeInactiveProjects()) {
+            $isNothingFound = $activityMatches === [] && $activitiesFromProjects === [];
+            $search = strtolower($identifier);
+            $contains = static fn(?string $text): bool => str_contains(strtolower($text ?? ''), $search);
+            if ($isNothingFound) {
+                $activityMatches = array_filter(
+                    $this->getActivityRepository()->all(false),
+                    static fn(ActivityInterface $activity): bool => $contains($activity->alias)
+                );
+            }
+            foreach ($this->getProjectRepository()->all([]) as $project) {
+                // The full name of an inactive project must not silently select an active one with a similar name
+                if (strtolower($project->name) === $search || ($isNothingFound && $contains($project->name))) {
+                    array_push($activitiesFromProjects, ...$project->activities);
+                }
+            }
+        }
+
         // Combine activity matches (by alias) and activities from projects (by name)
         // Use activity ID as key to avoid duplicates
         $allMatches = [];
         $seenActivityKeys = [];
         foreach ($activityMatches as $activity) {
-            $key = $activity->entityKey->toString();
+            $key = $this->getUniqueKey($activity->entityKey);
             if (!isset($seenActivityKeys[$key])) {
                 $allMatches[] = $activity;
                 $seenActivityKeys[$key] = true;
             }
         }
         foreach ($activitiesFromProjects as $activity) {
-            $key = $activity->entityKey->toString();
+            $key = $this->getUniqueKey($activity->entityKey);
             if (!isset($seenActivityKeys[$key])) {
                 $allMatches[] = $activity;
                 $seenActivityKeys[$key] = true;
@@ -104,12 +137,35 @@ trait ActivityResolutionTrait
     }
 
     /**
+     * A local and a remote entity can have the same ID.
+     */
+    private function getUniqueKey(EntityKeyInterface $entityKey): string
+    {
+        return $entityKey->source->value . ':' . $entityKey->toString();
+    }
+
+    /**
+     * Check whether an activity that was found by its ID can be used, i.e. that its project is not closed.
+     */
+    private function isSelectable(ActivityInterface $activity): bool
+    {
+        if ($this->shouldIncludeInactiveProjects()) {
+            return true;
+        }
+
+        $project = $this->getProjectRepository()->get($activity->projectEntityKey);
+
+        return $project === null || $project->status === 1;
+    }
+
+    /**
      * Prompt user to select an activity from multiple matches.
      *
      * @param array<ActivityInterface> $allMatches
      * @param string $identifier
      * @param SymfonyStyle $io
      * @return ActivityInterface
+     * @throws AmbiguousInputException
      */
     private function promptForActivitySelection(
         array $allMatches,
@@ -117,47 +173,32 @@ trait ActivityResolutionTrait
         SymfonyStyle $io
     ): ActivityInterface {
         $activitiesByProject = [];
+        $projects = [];
         foreach ($allMatches as $activity) {
-            // Extract project ID from entityKey (for Zebra source)
-            $projectEntityKey = $activity->projectEntityKey;
-            $projectId = $projectEntityKey->source === EntitySource::Zebra && is_int($projectEntityKey->id)
-                ? $projectEntityKey->id
-                : $projectEntityKey->toString();
-            if (!isset($activitiesByProject[$projectId])) {
-                $activitiesByProject[$projectId] = [];
-            }
-            $activitiesByProject[$projectId][] = $activity;
+            $projectKey = $this->getUniqueKey($activity->projectEntityKey);
+            $activitiesByProject[$projectKey][] = $activity;
+            $projects[$projectKey] ??= $this->getProjectRepository()->get($activity->projectEntityKey);
         }
 
         // Sort projects by name for consistent display
-        $projectIds = array_keys($activitiesByProject);
-        $projects = [];
-        foreach ($projectIds as $projectId) {
-            // For Zebra source, use int ID; otherwise use string key
-            $project = is_int($projectId)
-                ? $this->getProjectRepository()->get(EntityKey::zebra($projectId))
-                : null;
-            if ($project !== null) {
-                $projects[$projectId] = $project;
-            }
-        }
-        usort($projectIds, static function ($a, $b) use ($projects): int {
-            $nameA = isset($projects[$a]) ? $projects[$a]->name : '';
-            $nameB = isset($projects[$b]) ? $projects[$b]->name : '';
-            return strcasecmp($nameA, $nameB);
-        });
+        uksort(
+            $activitiesByProject,
+            static fn(string $a, string $b): int => strcasecmp($projects[$a]->name ?? '', $projects[$b]->name ?? '')
+        );
 
         // Display grouped list visually
-        $io->writeln("Multiple activities found matching '{$identifier}':");
+        $io->writeln("Multiple activities found matching '" . PlainText::format($identifier) . "':");
         $io->newLine();
 
         $activityList = []; // Map index (1-based) to activity
         $index = 0;
 
         // Build options grouped by project
-        foreach ($projectIds as $projectId) {
-            $project = $projects[$projectId] ?? null;
-            $projectName = $project !== null ? $project->name : "Project {$projectId}";
+        foreach ($activitiesByProject as $projectKey => $activities) {
+            $project = $projects[$projectKey];
+            $projectName = PlainText::format(
+                $project->name ?? "Project {$activities[0]->projectEntityKey->toString()}"
+            );
 
             // Add status indicator (status 1 = active, status 0 = inactive)
             $statusLabel = '';
@@ -171,16 +212,20 @@ trait ActivityResolutionTrait
             $io->writeln("  <comment>━━━ {$projectName}{$statusLabel} ━━━</comment>");
 
             // Display activities for this project
-            foreach ($activitiesByProject[$projectId] as $activity) {
+            foreach ($activities as $activity) {
                 $index++;
 
                 // Build display name with ANSI codes for visual display
                 $displayPartsAnsi = [];
                 $displayPartsAnsi[] = $projectName . $statusLabel;
-                $displayPartsAnsi[] = $activity->name;
+                $displayPartsAnsi[] = PlainText::format($activity->name);
                 if ($activity->alias !== null) {
-                    $displayPartsAnsi[] = "(alias: <fg=cyan>{$activity->alias}</fg=cyan>)";
+                    $displayPartsAnsi[] = sprintf(
+                        '(alias: <fg=cyan>%s</fg=cyan>)',
+                        PlainText::format($activity->alias)
+                    );
                 }
+                $displayPartsAnsi[] = "ID {$activity->entityKey->toString()}";
                 $displayNameAnsi = implode(' - ', $displayPartsAnsi);
 
                 $io->writeln("  [{$index}] {$displayNameAnsi}");
@@ -191,17 +236,28 @@ trait ActivityResolutionTrait
 
         // Prompt for activity number
         $maxIndex = $index;
-        $selectedNumber = $io->ask(
-            "Please select an activity (1-{$maxIndex}):",
-            null,
-            static function ($value) use ($maxIndex): int {
-                $num = (int) $value;
-                if ($num < 1 || $num > $maxIndex) {
-                    throw new \InvalidArgumentException("Please enter a number between 1 and {$maxIndex}");
+        try {
+            $selectedNumber = $io->ask(
+                "Please select an activity (1-{$maxIndex}):",
+                null,
+                static function ($value) use ($maxIndex): int {
+                    $num = (int) $value;
+                    if ($num < 1 || $num > $maxIndex) {
+                        throw new \InvalidArgumentException("Please enter a number between 1 and {$maxIndex}");
+                    }
+                    return $num;
                 }
-                return $num;
-            }
-        );
+            );
+        } catch (MissingInputException) {
+            $selectedNumber = null;
+        }
+
+        // Without interactive input, nothing is asked and the answer is empty
+        if ($selectedNumber === null) {
+            throw new AmbiguousInputException(
+                "Several activities match '{$identifier}' (see the list above). Use the alias or ID of one activity."
+            );
+        }
 
         // Return the selected activity
         return $activityList[$selectedNumber];

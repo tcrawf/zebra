@@ -48,7 +48,10 @@ class RolesCommand extends Command
         } else {
             // Validate user ID is numeric
             if (!ctype_digit($userIdArg)) {
-                $io->error("Invalid user ID: '{$userIdArg}'. User ID must be a number.");
+                $io->error(sprintf(
+                    "Invalid user ID: '%s'. User ID must be a number.",
+                    PlainText::removeControlSequences($userIdArg)
+                ));
                 return Command::FAILURE;
             }
 
@@ -67,12 +70,14 @@ class RolesCommand extends Command
         $roles = $user->roles;
 
         if (empty($roles)) {
-            $io->info("User {$user->name} (ID: {$userId}) has no roles.");
+            $io->info(
+                sprintf('User %s (ID: %d) has no roles.', PlainText::removeControlSequences($user->name), $userId)
+            );
             return Command::SUCCESS;
         }
 
         // Display user info
-        $io->writeln("Roles for user: {$user->name} (ID: {$userId})");
+        $io->writeln(sprintf('Roles for user: %s (ID: %d)', PlainText::format($user->name), $userId));
         $io->writeln('');
 
         // Create and display table
@@ -82,10 +87,10 @@ class RolesCommand extends Command
         foreach ($roles as $role) {
             $table->addRow([
                 (string) $role->id,
-                $role->name,
-                $role->fullName,
-                $role->type,
-                $role->status,
+                PlainText::format($role->name),
+                PlainText::format($role->fullName),
+                PlainText::format($role->type),
+                PlainText::format($role->status),
                 $role->parentId !== null ? (string) $role->parentId : '-',
             ]);
         }

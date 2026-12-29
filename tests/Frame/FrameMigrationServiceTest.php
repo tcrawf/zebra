@@ -308,4 +308,16 @@ class FrameMigrationServiceTest extends TestCase
 
         $this->assertEquals($newFormat, $migrated);
     }
+
+    public function testExistingRoleIdWinsOverRoleObject(): void
+    {
+        $migrated = $this->migrationService->migrateFrame([
+            'activity' => ['key' => ['source' => 'zebra', 'id' => '123']],
+            'role' => ['id' => 5],
+            'roleId' => 9,
+        ]);
+
+        $this->assertSame(9, $migrated['roleId']);
+        $this->assertArrayNotHasKey('role', $migrated);
+    }
 }

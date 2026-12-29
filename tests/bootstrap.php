@@ -15,6 +15,18 @@ putenv('PHPUNIT_RUNNING=1');
 $_ENV['PHPUNIT_RUNNING'] = '1';
 $_SERVER['PHPUNIT_RUNNING'] = '1';
 
+// Point HOME at a throwaway directory so that no test can read or modify the
+// developer's real ~/.zebra data, configuration or cache
+$testHomeDir = sys_get_temp_dir() . '/zebra_test_home_' . bin2hex(random_bytes(8));
+mkdir($testHomeDir, 0700, true);
+putenv('HOME=' . $testHomeDir);
+$_ENV['HOME'] = $testHomeDir;
+$_SERVER['HOME'] = $testHomeDir;
+
+// Never open the developer's real editor. A test that needs an editor sets its own.
+putenv('VISUAL');
+putenv('EDITOR=/bin/true');
+
 // Suppress stty errors in test environment
 // Symfony Console's ChoiceQuestion uses stty to detect terminal capabilities
 // In non-interactive test environments, this can fail and produce error messages
@@ -45,7 +57,19 @@ if (function_exists('proc_open') && PHP_OS_FAMILY !== 'Windows') {
 }
 
 // Register shutdown function to restore original PATH and terminal state
-register_shutdown_function(function () use ($originalPath, &$sttyWrapperDir) {
+register_shutdown_function(function () use ($originalPath, &$sttyWrapperDir, $testHomeDir) {
+    // Remove the throwaway HOME directory
+    if (is_dir($testHomeDir)) {
+        $files = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($testHomeDir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($files as $file) {
+            $file->isDir() ? @rmdir($file->getPathname()) : @unlink($file->getPathname());
+        }
+        @rmdir($testHomeDir);
+    }
+
     // Restore original PATH in all environment arrays
     if ($originalPath !== '') {
         putenv('PATH=' . $originalPath);

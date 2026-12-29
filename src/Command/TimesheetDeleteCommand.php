@@ -14,6 +14,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Autocompletion\TimesheetAutocompletion;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
+use Tcrawf\Zebra\Timesheet\TimesheetResolver;
 use Tcrawf\Zebra\Timesheet\ZebraTimesheetRepositoryInterface;
 
 class TimesheetDeleteCommand extends Command
@@ -34,7 +35,7 @@ class TimesheetDeleteCommand extends Command
             ->addArgument(
                 'timesheet',
                 InputArgument::REQUIRED,
-                'Timesheet UUID'
+                'Timesheet UUID, its first characters, or a position such as -1'
             )
             ->addOption(
                 'force',
@@ -48,12 +49,13 @@ class TimesheetDeleteCommand extends Command
     {
         $io = new SymfonyStyle($input, $output);
         $force = $input->getOption('force') === true;
+        $isInteractive = $input->isInteractive();
 
         $timesheetIdentifier = $input->getArgument('timesheet');
-        $timesheet = $this->localRepository->get($timesheetIdentifier);
-
-        if ($timesheet === null) {
-            $io->error("Timesheet '{$timesheetIdentifier}' not found");
+        try {
+            $timesheet = (new TimesheetResolver($this->localRepository))->resolve($timesheetIdentifier);
+        } catch (\InvalidArgumentException $e) {
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
 
@@ -61,9 +63,9 @@ class TimesheetDeleteCommand extends Command
         $io->writeln('<info>Timesheet to delete:</info>');
         $io->writeln(sprintf('  UUID: %s', $timesheet->uuid));
         $io->writeln(sprintf('  Date: %s', $timesheet->date->format('Y-m-d')));
-        $io->writeln(sprintf('  Activity: %s', $timesheet->activity->name));
+        $io->writeln(sprintf('  Activity: %s', PlainText::format($timesheet->activity->name)));
         $io->writeln(sprintf('  Time: %.2f hours', $timesheet->time));
-        $io->writeln(sprintf('  Description: %s', $timesheet->description));
+        $io->writeln(sprintf('  Description: %s', PlainText::format($timesheet->description)));
         if ($timesheet->zebraId !== null) {
             $io->writeln(sprintf('  Zebra ID: %d', $timesheet->zebraId));
         }
@@ -71,7 +73,7 @@ class TimesheetDeleteCommand extends Command
 
         // Confirm local deletion
         if (!$force) {
-            if (!$input->isInteractive()) {
+            if (!$isInteractive) {
                 $io->error('Deletion requires confirmation. Use --force flag for non-interactive mode.');
                 return Command::FAILURE;
             }
@@ -80,6 +82,12 @@ class TimesheetDeleteCommand extends Command
                 'Are you sure you want to delete this timesheet locally?',
                 false
             );
+
+            // Symfony also switches interaction off when the input ends
+            if (!$confirmed && !$input->isInteractive()) {
+                $io->error('Nothing was deleted, because the question got no answer. Use --force to skip it.');
+                return Command::FAILURE;
+            }
 
             if (!$confirmed) {
                 $io->info('Deletion cancelled.');
@@ -107,7 +115,7 @@ class TimesheetDeleteCommand extends Command
 
         // Delete from Zebra first (if requested)
         $zebraDeleteSuccess = false;
-        if ($deleteRemote && $timesheet->zebraId !== null) {
+        if ($deleteRemote) {
             try {
                 $deleted = $this->zebraRepository->delete(
                     $timesheet->zebraId,
@@ -129,11 +137,11 @@ class TimesheetDeleteCommand extends Command
                 // Don't let remote deletion failure prevent local deletion
                 // Suppress the exception to prevent Symfony from displaying it
                 $io->warning(
-                    sprintf(
+                    PlainText::removeControlSequences(sprintf(
                         'Failed to delete timesheet from Zebra: %s. ' .
                         'Proceeding with local deletion anyway.',
                         $e->getMessage()
-                    )
+                    ))
                 );
                 // Explicitly set zebraDeleteSuccess to false since deletion failed
                 $zebraDeleteSuccess = false;
@@ -147,13 +155,15 @@ class TimesheetDeleteCommand extends Command
 
             if ($timesheet->zebraId !== null && !$deleteRemote) {
                 $io->note('Timesheet was not deleted from Zebra. It will be re-synced on next pull.');
-            } elseif ($timesheet->zebraId !== null && $deleteRemote && !$zebraDeleteSuccess) {
+            } elseif ($timesheet->zebraId !== null && !$zebraDeleteSuccess) {
                 $io->note('Local timesheet deleted, but Zebra deletion failed or was skipped.');
             }
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error(sprintf('Failed to delete timesheet locally: %s', $e->getMessage()));
+            $io->error(PlainText::removeControlSequences(
+                'Failed to delete timesheet locally: ' . $e->getMessage()
+            ));
             return Command::FAILURE;
         }
     }

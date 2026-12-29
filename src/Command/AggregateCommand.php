@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tcrawf\Zebra\Command;
 
 use Carbon\Carbon;
+use Carbon\CarbonInterface;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Helper\Table;
 use Symfony\Component\Console\Input\InputInterface;
@@ -17,7 +18,10 @@ use Tcrawf\Zebra\Command\Trait\DateRangeParserTrait;
 use Tcrawf\Zebra\Command\Trait\FormattingTrait;
 use Tcrawf\Zebra\Command\Trait\PagerTrait;
 use Tcrawf\Zebra\Command\Trait\ProjectNameHelperTrait;
+use Tcrawf\Zebra\Command\Trait\ReportFramesTrait;
+use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
 use Tcrawf\Zebra\EntityKey\EntitySource;
+use Tcrawf\Zebra\Frame\FrameDuration;
 use Tcrawf\Zebra\Frame\FrameInterface;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
@@ -31,6 +35,7 @@ class AggregateCommand extends Command
     use FormattingTrait;
     use PagerTrait;
     use ProjectNameHelperTrait;
+    use ReportFramesTrait;
 
     public function __construct(
         private readonly FrameRepositoryInterface $frameRepository,
@@ -51,32 +56,6 @@ class AggregateCommand extends Command
             ->addOption('week', 'w', InputOption::VALUE_NONE, 'Current week')
             ->addOption('month', 'm', InputOption::VALUE_NONE, 'Current month')
             ->addOption('year', 'y', InputOption::VALUE_NONE, 'Current year')
-            ->addOption(
-                'project',
-                'p',
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Filter by project IDs'
-            )
-            ->addOption(
-                'ignore-project',
-                null,
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Exclude project IDs'
-            )
-            ->addOption(
-                'issue-key',
-                null,
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Filter by issue keys'
-            )
-            ->addOption(
-                'ignore-issue-key',
-                null,
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Exclude issue keys'
-            )
-            ->addOption('current', null, InputOption::VALUE_NONE, 'Include current frame')
-            ->addOption('no-current', null, InputOption::VALUE_NONE, 'Do not include current frame')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Format output as JSON')
             ->addOption('csv', null, InputOption::VALUE_NONE, 'Format output as CSV')
             ->addOption(
@@ -91,64 +70,36 @@ class AggregateCommand extends Command
             ->addOption('no-reverse', null, InputOption::VALUE_NONE, 'Do not reverse order (oldest first)')
             ->addOption('pager', null, InputOption::VALUE_NONE, 'Use pager for output')
             ->addOption('no-pager', null, InputOption::VALUE_NONE, 'Do not use pager');
+        $this->addFilterOptions();
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $io = new SymfonyStyle($input, $output);
-
         try {
             // Parse date range
             [$from, $to] = $this->parseDateRange($input);
 
-            // Get filter options
-            $projectIds = $this->parseIntArray($input->getOption('project'));
-            $ignoreProjectIds = $this->parseIntArray($input->getOption('ignore-project'));
-            $issueKeys = $input->getOption('issue-key');
-            $ignoreIssueKeys = $input->getOption('ignore-issue-key');
-            $includeCurrent = $this->shouldIncludeCurrent($input);
-
-            // Get frames
-            $frames = $this->frameRepository->filter(
-                $projectIds,
-                $issueKeys,
-                $ignoreProjectIds,
-                $ignoreIssueKeys,
+            $frames = $this->getFilteredFrames($input, $output, $from, $to);
+            $runningFrame = $this->findRunningFrame($frames);
+            $dailyReports = $this->generateDailyReports(
+                $this->countUntilNow($frames, $runningFrame),
                 $from,
                 $to,
-                true // include partial frames
+                $this->shouldReverse($input)
             );
 
-            // Add current frame if requested
-            if ($includeCurrent) {
-                $currentFrame = $this->frameRepository->getCurrent();
-                if ($currentFrame !== null) {
-                    $frames[] = $currentFrame;
-                }
-            }
-
-            // Check grouping mode (default is by issue-key)
-            $byIssueKey = true; // Default to grouping by issue-key
-            $reverse = $this->shouldReverse($input);
-
-            // Group by day and generate reports
-            $dailyReports = $this->generateDailyReports($frames, $from, $to, $byIssueKey, $reverse);
-
-            // Format output
             $outputFormat = $this->getOutputFormat($input);
-            $outputContent = $this->formatOutput($dailyReports, $outputFormat, $byIssueKey, $frames);
-
-            // Display output
-            $usePager = $this->shouldUsePager($input);
-            if ($usePager && $outputFormat === 'plain') {
-                $this->displayViaPager($outputContent, $output);
-            } else {
-                $io->writeln($outputContent);
-            }
+            $this->display(
+                $this->formatOutput($dailyReports, $outputFormat, $runningFrame?->uuid),
+                $output,
+                $outputFormat === 'plain' && $this->shouldUsePager($input)
+            );
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->writeln('<fg=red>An error occurred: ' . $e->getMessage() . '</fg=red>');
+            (new SymfonyStyle($input, $output))->getErrorStyle()->error(
+                PlainText::removeControlSequences($e->getMessage())
+            );
             return Command::FAILURE;
         }
     }
@@ -159,7 +110,6 @@ class AggregateCommand extends Command
      * @param array<\Tcrawf\Zebra\Frame\FrameInterface> $frames
      * @param Carbon $from
      * @param Carbon $to
-     * @param bool $byIssueKey
      * @param bool $reverse
      * @return array<array<string, mixed>>
      */
@@ -167,38 +117,34 @@ class AggregateCommand extends Command
         array $frames,
         Carbon $from,
         Carbon $to,
-        bool $byIssueKey = false,
         bool $reverse = false
     ): array {
         $dailyReports = [];
         // Convert to local timezone for day boundary calculations
         $fromLocal = $this->timezoneFormatter->toLocal($from);
         $toLocal = $this->timezoneFormatter->toLocal($to);
-        $current = $fromLocal->copy();
+        $current = $fromLocal->copy()->startOfDay();
 
         while ($current->lte($toLocal)) {
-            $dayStart = $current->copy()->startOfDay();
-            $dayEnd = $current->copy()->endOfDay();
+            // The first and the last day can be partial
+            $dayStart = $current->copy()->startOfDay()->max($fromLocal)->copy();
+            $dayEnd = $current->copy()->endOfDay()->min($toLocal)->copy();
 
-            // Filter frames for this day (comparing local times)
-            $dayFrames = array_filter($frames, function ($frame) use ($dayStart, $dayEnd) {
-                $frameStart = $this->timezoneFormatter->toLocal($frame->startTime);
-                return $frameStart->gte($dayStart) && $frameStart->lte($dayEnd);
-            });
+            // Filter frames for this day, including those that started on the day before
+            $dayFrames = array_filter(
+                $frames,
+                static fn(FrameInterface $frame) => FrameDuration::within($frame, $dayStart, $dayEnd) !== null
+            );
 
             if (!empty($dayFrames)) {
                 // Sort frames by start time for consistent aggregation
                 usort($dayFrames, static fn($a, $b) => $a->startTime->timestamp <=> $b->startTime->timestamp);
 
-                if ($byIssueKey) {
-                    $report = $this->reportService->generateReportByIssueKey(
-                        $dayFrames,
-                        $dayStart->utc(),
-                        $dayEnd->utc()
-                    );
-                } else {
-                    $report = $this->reportService->generateReport($dayFrames, $dayStart->utc(), $dayEnd->utc());
-                }
+                $report = $this->reportService->generateReportByIssueKey(
+                    $dayFrames,
+                    $dayStart->utc(),
+                    $dayEnd->utc()
+                );
 
                 // Store frames with report for description display
                 $report['frames'] = $dayFrames;
@@ -230,81 +176,27 @@ class AggregateCommand extends Command
      *
      * @param array<array<string, mixed>> $dailyReports
      * @param string $format
-     * @param bool $byIssueKey
-     * @param array<\Tcrawf\Zebra\Frame\FrameInterface> $allFrames
+     * @param string|null $runningUuid UUID of the running frame, if its time is included
      * @return string
      */
     private function formatOutput(
         array $dailyReports,
         string $format,
-        bool $byIssueKey = false,
-        array $allFrames = []
+        ?string $runningUuid
     ): string {
         if ($format === 'json') {
-            return json_encode($dailyReports, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            return json_encode(
+                array_map(fn(array $report) => $this->convertReportToArray($report, $runningUuid), $dailyReports),
+                JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES
+            );
         }
 
         if ($format === 'csv') {
-            if ($byIssueKey) {
-                $csvLines = [];
-                $csvLines[] = 'from,to,issue_key,activity,time';
-                $firstReport = true;
-                foreach ($dailyReports as $report) {
-                    $csvContent = $this->reportService->formatCsvByIssueKey($report);
-                    // Skip header line after first report
-                    if ($firstReport) {
-                        $csvLines[] = $csvContent;
-                        $firstReport = false;
-                    } else {
-                        $lines = explode("\n", $csvContent);
-                        // Skip first line (header) and add the rest
-                        $csvLines[] = implode("\n", array_slice($lines, 1));
-                    }
-                }
-                return implode("\n", $csvLines);
-            }
-
-            $csvLines = [];
-            $csvLines[] = 'from,to,project,activity,issue_key,time';
-
+            $csvLines = [ReportServiceInterface::CSV_HEADER_BY_ISSUE_KEY];
             foreach ($dailyReports as $report) {
-                $fromIso = $report['timespan']['from']->toIso8601String();
-                $toIso = $report['timespan']['to']->toIso8601String();
-
-                foreach ($report['projects'] as $project) {
-                    $csvLines[] = sprintf(
-                        '%s,%s,%s,,,%d',
-                        $fromIso,
-                        $toIso,
-                        $this->escapeCsv($project['name']),
-                        $project['time']
-                    );
-
-                    foreach ($project['activities'] as $activity) {
-                        // Activity-level row (without issue key)
-                        $csvLines[] = sprintf(
-                            '%s,%s,%s,%s,,%d',
-                            $fromIso,
-                            $toIso,
-                            $this->escapeCsv($project['name']),
-                            $this->escapeCsv($activity['name']),
-                            $activity['time']
-                        );
-
-                        // Issue key-level rows
-                        foreach ($activity['issueKeys'] as $issueKeyEntry) {
-                            $csvLines[] = sprintf(
-                                '%s,%s,%s,%s,%s,%d',
-                                $fromIso,
-                                $toIso,
-                                $this->escapeCsv($project['name']),
-                                $this->escapeCsv($activity['name']),
-                                $this->escapeCsv($issueKeyEntry['issueKey']),
-                                $issueKeyEntry['time']
-                            );
-                        }
-                    }
-                }
+                // Every report starts with the same header line
+                $reportLines = explode("\n", $this->reportService->formatCsvByIssueKey($report));
+                array_push($csvLines, ...array_slice($reportLines, 1));
             }
 
             return implode("\n", $csvLines);
@@ -319,16 +211,14 @@ class AggregateCommand extends Command
             $lines[] = sprintf('%s (%s)', $dayLocal->format('l d F Y'), $totalTime);
 
             // Format report with frame descriptions
-            if ($byIssueKey) {
-                $dayLines = $this->formatAggregateByIssueKey($report);
-            } else {
-                $dayLines = $this->formatAggregate($report);
-            }
-
-            $lines = array_merge($lines, $dayLines);
+            $lines = array_merge($lines, $this->formatAggregateByIssueKey($report, $runningUuid));
 
             // Add subtotals
-            $subtotals = $this->calculateSubtotals($report['frames'] ?? []);
+            $subtotals = $this->calculateSubtotals(
+                $report['frames'] ?? [],
+                $report['timespan']['from'],
+                $report['timespan']['to']
+            );
             $lines[] = sprintf('Local activities: %s', $this->formatDurationWithoutSeconds($subtotals['local']));
             $lines[] = sprintf('Zebra activities: %s', $this->formatDurationWithoutSeconds($subtotals['zebra']));
             $lines[] = sprintf('Total activities: %s', $this->formatDurationWithoutSeconds($subtotals['total']));
@@ -344,15 +234,17 @@ class AggregateCommand extends Command
      * Calculate subtotals for local, zebra, and total activities.
      *
      * @param array<FrameInterface> $frames
+     * @param CarbonInterface $from Start of the period
+     * @param CarbonInterface $to End of the period
      * @return array{local: int, zebra: int, total: int}
      */
-    private function calculateSubtotals(array $frames): array
+    private function calculateSubtotals(array $frames, CarbonInterface $from, CarbonInterface $to): array
     {
         $localTime = 0;
         $zebraTime = 0;
 
         foreach ($frames as $frame) {
-            $duration = $frame->getDuration();
+            $duration = FrameDuration::within($frame, $from, $to);
             if ($duration === null) {
                 continue; // Skip active frames
             }
@@ -372,81 +264,50 @@ class AggregateCommand extends Command
     }
 
     /**
-     * Format aggregate report with frame descriptions in tabular format.
+     * Convert a daily report to plain values with a structure that does not depend on the Frame class.
      *
      * @param array<string, mixed> $report
-     * @return array<string>
+     * @param string|null $runningUuid
+     * @return array<string, mixed>
      */
-    private function formatAggregate(array $report): array
+    private function convertReportToArray(array $report, ?string $runningUuid): array
     {
-        $rows = [];
-        $frames = $report['frames'] ?? [];
+        $report['timespan'] = array_map($this->timezoneFormatter->formatLocal(...), $report['timespan']);
+        $report['frames'] = array_map(function (FrameInterface $frame) use ($runningUuid): array {
+            $activity = $frame->activity;
 
-        // Group frames by project/activity/issue-key for description lookup
-        $framesByKey = [];
-        foreach ($frames as $frame) {
-            $projectKey = $frame->activity->projectEntityKey->toString();
-            $activityKey = $frame->activityKey->toString();
-            $frameIssueKeys = $frame->issueKeys;
-            if (empty($frameIssueKeys)) {
-                $frameIssueKeys = ['(no issue key)'];
-            }
+            return [
+                'uuid' => $frame->uuid,
+                'start' => $this->timezoneFormatter->formatLocal($frame->startTime),
+                // Like in "log --json", the running frame has no stop time
+                'stop' => $frame->uuid === $runningUuid || $frame->stopTime === null
+                    ? null
+                    : $this->timezoneFormatter->formatLocal($frame->stopTime),
+                'issueKeys' => $frame->issueKeys,
+                'isIndividual' => $frame->isIndividual,
+                'roleId' => $frame->roleId,
+                'description' => $frame->description,
+                'activity' => [
+                    'entityKey' => $this->convertEntityKeyToArray($frame->activityKey),
+                    'name' => $activity->name,
+                    'alias' => $activity->alias,
+                ],
+                'project' => [
+                    'entityKey' => $this->convertEntityKeyToArray($activity->projectEntityKey),
+                    'name' => $this->getProjectName($frame),
+                ],
+            ];
+        }, $report['frames']);
 
-            foreach ($frameIssueKeys as $issueKey) {
-                $key = sprintf('%s|%s|%s', $projectKey, $activityKey, $issueKey);
-                if (!isset($framesByKey[$key])) {
-                    $framesByKey[$key] = [];
-                }
-                $framesByKey[$key][] = $frame;
-            }
-        }
+        return $report;
+    }
 
-        foreach ($report['projects'] as $project) {
-            $projectName = $this->abbreviateProjectName($project['name']);
-
-            foreach ($project['activities'] as $activity) {
-                $activityName = $activity['name'];
-                $activityAlias = $activity['alias'] ?? '';
-                $activityDisplay = $activityAlias !== ''
-                    ? $activityAlias
-                    : $activityName;
-
-                foreach ($activity['issueKeys'] as $issueKeyEntry) {
-                    $issueKey = $issueKeyEntry['issueKey'];
-                    $displayIssueKey = $issueKey === '(no issue key)' ? '-' : $issueKey;
-                    $duration = $this->formatDurationWithoutSeconds($issueKeyEntry['time']);
-
-                    // Collect and deduplicate descriptions for this issue key
-                    // Use original issueKey for lookup since framesByKey uses "(no issue key)"
-                    $key = sprintf(
-                        '%s|%s|%s',
-                        $project['entityKey']['id'],
-                        $activity['entityKey']['id'],
-                        $issueKey
-                    );
-                    $descriptions = [];
-                    if (isset($framesByKey[$key])) {
-                        foreach ($framesByKey[$key] as $frame) {
-                            if ($frame->description !== '') {
-                                $descriptions[] = $frame->description;
-                            }
-                        }
-                    }
-                    $descriptions = $this->deduplicateDescriptions($descriptions);
-                    $descriptionText = implode(' ', $descriptions);
-
-                    $rows[] = [
-                        'project' => $projectName,
-                        'activity' => $activityDisplay,
-                        'duration' => $duration,
-                        'issueKey' => $displayIssueKey,
-                        'description' => $descriptionText,
-                    ];
-                }
-            }
-        }
-
-        return $this->formatSimpleTable($rows);
+    /**
+     * @return array{source: string, id: string}
+     */
+    private function convertEntityKeyToArray(EntityKeyInterface $entityKey): array
+    {
+        return ['source' => $entityKey->source->value, 'id' => $entityKey->toString()];
     }
 
     /**
@@ -455,9 +316,10 @@ class AggregateCommand extends Command
      * Multiple issue keys are displayed stacked vertically in the Issue ID column.
      *
      * @param array<string, mixed> $report
+     * @param string|null $runningUuid
      * @return array<string>
      */
-    private function formatAggregateByIssueKey(array $report): array
+    private function formatAggregateByIssueKey(array $report, ?string $runningUuid): array
     {
         $frames = $report['frames'] ?? [];
 
@@ -521,7 +383,17 @@ class AggregateCommand extends Command
                 $activityDisplay = $activityAlias !== ''
                     ? $activityAlias
                     : $activityName;
-                $duration = $this->formatDurationWithoutSeconds($groupData['time']);
+                $time = 0;
+                $isRunning = false;
+                foreach ($project['frames'] as $frame) {
+                    $time += FrameDuration::within(
+                        $frame,
+                        $report['timespan']['from'],
+                        $report['timespan']['to']
+                    ) ?? 0;
+                    $isRunning = $isRunning || $frame->uuid === $runningUuid;
+                }
+                $duration = $this->formatDurationWithoutSeconds($time) . ($isRunning ? ' (running)' : '');
 
                 // Collect and deduplicate descriptions
                 $descriptions = [];
@@ -551,6 +423,11 @@ class AggregateCommand extends Command
         }
 
         return $this->formatSimpleTable($rows);
+    }
+
+    protected function getFrameRepository(): FrameRepositoryInterface
+    {
+        return $this->frameRepository;
     }
 
     /**
@@ -601,7 +478,10 @@ class AggregateCommand extends Command
             }
 
             // Wrap description
-            $descriptionLines = $this->wrapDescription($row['description'], $descriptionWidth);
+            $descriptionLines = $this->wrapDescription(
+                PlainText::removeControlSequences($row['description']),
+                $descriptionWidth
+            );
 
             // Determine maximum number of lines needed
             $maxLines = max(count($issueKeyLines), count($descriptionLines));
@@ -614,11 +494,11 @@ class AggregateCommand extends Command
                 if ($lineIndex === 0) {
                     // First line includes all columns
                     $table->addRow([
-                        $row['project'],
-                        $row['activity'],
+                        PlainText::format($row['project']),
+                        PlainText::format($row['activity']),
                         $row['duration'],
                         $issueKeyLine,
-                        $descriptionLine,
+                        PlainText::format($descriptionLine),
                     ]);
                 } else {
                     // Subsequent lines only show Issue ID and Description (other columns empty)
@@ -627,7 +507,7 @@ class AggregateCommand extends Command
                         '',
                         '',
                         $issueKeyLine,
-                        $descriptionLine,
+                        PlainText::format($descriptionLine),
                     ]);
                 }
             }

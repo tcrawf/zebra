@@ -6,8 +6,8 @@ namespace Tcrawf\Zebra\Tests\Timesheet;
 
 use PHPUnit\Framework\TestCase;
 use Tcrawf\Zebra\Timesheet\TimesheetFileStorage;
-use bovigo\vfs\vfsStream;
-use bovigo\vfs\vfsStreamDirectory;
+use org\bovigo\vfs\vfsStream;
+use org\bovigo\vfs\vfsStreamDirectory;
 
 class TimesheetFileStorageTest extends TestCase
 {

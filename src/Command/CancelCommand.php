@@ -8,11 +8,13 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
-use Tcrawf\Zebra\Exception\NoFrameStartedException;
+use Tcrawf\Zebra\Command\Trait\ErrorOutputTrait;
 use Tcrawf\Zebra\Track\TrackInterface;
 
 class CancelCommand extends Command
 {
+    use ErrorOutputTrait;
+
     public function __construct(
         private readonly TrackInterface $track
     ) {
@@ -35,14 +37,11 @@ class CancelCommand extends Command
 
             $io->writeln('<info>Frame cancelled successfully</info>');
             $io->writeln("<info>UUID: {$frame->uuid}</info>");
-            $io->writeln("<info>Activity: {$frame->activity->name}</info>");
+            $io->writeln('<info>Activity: ' . PlainText::format($frame->activity->name) . '</info>');
 
             return Command::SUCCESS;
-        } catch (NoFrameStartedException $e) {
-            $io->writeln("<fg=red>{$e->getMessage()}</fg=red>");
-            return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->writeln('<fg=red>An error occurred: ' . $e->getMessage() . '</fg=red>');
+            $this->writeException($io, $e);
             return Command::FAILURE;
         }
     }

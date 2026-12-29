@@ -194,4 +194,30 @@ class TimesheetCreateCommandTest extends TestCase
 
         $this->assertEquals(0, $this->commandTester->getStatusCode());
     }
+
+    public function testActivityIdOfClosedProjectIsRejected(): void
+    {
+        $this->activityRepository->method('get')->willReturn($this->activity);
+        $this->activityRepository->method('all')->willReturn([]);
+        $this->timesheetRepository->expects($this->never())->method('save');
+
+        $this->commandTester->execute(
+            ['activity' => '1', 'description' => 'Text', 'time' => '1', '--individual' => true]
+        );
+
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+    }
+
+    public function testActivityIdOfActiveProjectIsAccepted(): void
+    {
+        $this->activityRepository->method('get')->willReturn($this->activity);
+        $this->activityRepository->method('all')->willReturn([$this->activity]);
+        $this->timesheetRepository->expects($this->once())->method('save');
+
+        $this->commandTester->execute(
+            ['activity' => '1', 'description' => 'Text', 'time' => '1', '--individual' => true]
+        );
+
+        $this->assertSame(0, $this->commandTester->getStatusCode(), $this->commandTester->getDisplay());
+    }
 }

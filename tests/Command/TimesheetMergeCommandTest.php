@@ -467,64 +467,101 @@ class TimesheetMergeCommandTest extends TestCase
         $this->assertEquals(0, $this->commandTester->getStatusCode());
     }
 
-    public function testMergeWithZebraIdWarning(): void
+    /**
+     * @param array<TimesheetInterface> $timesheets
+     */
+    private function stubGet(array $timesheets): void
     {
-        $date = Carbon::today();
-        $timesheet1 = TimesheetFactory::create(
+        $this->repository->method('get')->willReturnCallback(
+            static fn(string $uuid) => array_find($timesheets, static fn($timesheet) => $timesheet->uuid === $uuid)
+        );
+    }
+
+    private function createTimesheet(
+        string $description,
+        float $time,
+        ?int $zebraId = null,
+        bool $doNotSync = false
+    ): TimesheetInterface {
+        return TimesheetFactory::create(
             $this->activity,
-            'Description 1',
+            $description,
             null,
-            1.0,
-            $date,
+            $time,
+            Carbon::today(),
             $this->role,
             false,
             [],
-            12345 // Has zebraId
-        );
-        $timesheet2 = TimesheetFactory::create(
-            $this->activity,
-            'Description 2',
+            $zebraId,
+            Carbon::now()->subDays(3),
             null,
-            2.0,
-            $date,
-            $this->role,
-            false,
-            []
+            $doNotSync
         );
+    }
 
-        $this->repository
-            ->expects($this->exactly(2))
-            ->method('get')
-            ->willReturnCallback(function ($uuid) use ($timesheet1, $timesheet2) {
-                if ($uuid === $timesheet1->uuid) {
-                    return $timesheet1;
-                }
-                if ($uuid === $timesheet2->uuid) {
-                    return $timesheet2;
-                }
-                return null;
-            });
+    public function testMergeKeepsTheTimesheetThatExistsInZebra(): void
+    {
+        $local = $this->createTimesheet('Description 1', 1.0);
+        $synced = $this->createTimesheet('Description 2', 2.0, 12345);
+        $this->stubGet([$local, $synced]);
 
         $this->repository
             ->expects($this->once())
             ->method('save')
-            ->with($this->callback(function (TimesheetInterface $merged) {
-                return $merged->zebraId === null; // Should be null after merge
-            }));
+            ->with($this->callback(static fn(TimesheetInterface $merged): bool => $merged->uuid === $synced->uuid
+                && $merged->zebraId === 12345
+                && $merged->time === 3.0
+                && $merged->updatedAt->gt($synced->updatedAt)));
+        $this->repository->expects($this->once())->method('remove')->with($local->uuid);
 
+        $this->commandTester->execute(['timesheets' => [$local->uuid, $synced->uuid], '--force' => true]);
+
+        $this->assertSame(0, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('12345', $this->commandTester->getDisplay());
+    }
+
+    public function testMergeRefusesTwoTimesheetsThatExistInZebra(): void
+    {
+        $first = $this->createTimesheet('Description 1', 1.0, 1);
+        $second = $this->createTimesheet('Description 2', 2.0, 2);
+        $this->stubGet([$first, $second]);
+        $this->repository->expects($this->never())->method('save');
+        $this->repository->expects($this->never())->method('remove');
+
+        $this->commandTester->execute(['timesheets' => [$first->uuid, $second->uuid], '--force' => true]);
+
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('exists in Zebra', $this->commandTester->getDisplay());
+    }
+
+    public function testMergeRefusesTheSameTimesheetTwice(): void
+    {
+        $timesheet = $this->createTimesheet('Description', 1.0);
+        $this->stubGet([$timesheet]);
+        $this->repository->expects($this->never())->method('save');
+        $this->repository->expects($this->never())->method('remove');
+
+        $this->commandTester->execute(['timesheets' => [$timesheet->uuid, $timesheet->uuid], '--force' => true]);
+
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+    }
+
+    public function testMergeRespectsDoNotSync(): void
+    {
+        $private = $this->createTimesheet('Private 1', 1.0, null, true);
+        $private2 = $this->createTimesheet('Private 2', 1.0, null, true);
+        $normal = $this->createTimesheet('Normal', 1.0);
+        $this->stubGet([$private, $private2, $normal]);
         $this->repository
             ->expects($this->once())
-            ->method('remove')
-            ->with($this->anything());
+            ->method('save')
+            ->with($this->callback(static fn(TimesheetInterface $merged): bool => $merged->doNotSync));
 
-        $this->commandTester->setInputs(['yes']);
-        $this->commandTester->execute(['timesheets' => [$timesheet1->uuid, $timesheet2->uuid]]);
+        $this->commandTester->execute(['timesheets' => [$private->uuid, $normal->uuid], '--force' => true]);
+        $this->assertSame(1, $this->commandTester->getStatusCode());
 
-        $this->assertEquals(0, $this->commandTester->getStatusCode());
-        $output = $this->commandTester->getDisplay();
-        // The output contains "lose sync status" - check for it with normalized whitespace
-        $normalizedOutput = preg_replace('/\s+/', ' ', $output);
-        $this->assertStringContainsString('lose sync status', $normalizedOutput);
+        $this->commandTester->execute(['timesheets' => [$private->uuid, $private2->uuid], '--force' => true]);
+        $this->assertSame(0, $this->commandTester->getStatusCode());
     }
 
     public function testMergeThreeTimesheets(): void

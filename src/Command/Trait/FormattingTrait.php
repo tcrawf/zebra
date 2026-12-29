@@ -10,38 +10,19 @@ namespace Tcrawf\Zebra\Command\Trait;
 trait FormattingTrait
 {
     /**
-     * Format duration in seconds to human-readable format without seconds.
+     * Format duration in seconds to human-readable format, rounded to the nearest minute.
+     * Cutting off the seconds would make the rows add up to clearly less than their total.
      *
      * @param int $seconds
      * @return string
      */
     private function formatDurationWithoutSeconds(int $seconds): string
     {
-        $hours = floor($seconds / 3600);
-        $minutes = floor(($seconds % 3600) / 60);
+        $totalMinutes = (int) round($seconds / 60);
+        $hours = intdiv($totalMinutes, 60);
+        $minutes = $totalMinutes % 60;
 
-        if ($hours > 0) {
-            return sprintf('%dh %dm', $hours, $minutes);
-        } elseif ($minutes > 0) {
-            return sprintf('%dm', $minutes);
-        } else {
-            return '0m';
-        }
-    }
-
-    /**
-     * Escape CSV field.
-     *
-     * @param string $field
-     * @return string
-     */
-    private function escapeCsv(string $field): string
-    {
-        if (str_contains($field, ',') || str_contains($field, '"') || str_contains($field, "\n")) {
-            return '"' . str_replace('"', '""', $field) . '"';
-        }
-
-        return $field;
+        return $hours > 0 ? sprintf('%dh %dm', $hours, $minutes) : sprintf('%dm', $minutes);
     }
 
     /**

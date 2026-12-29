@@ -118,4 +118,26 @@ class FrameAutocompletionTest extends TestCase
         $values = $suggestions->getValueSuggestions();
         $this->assertGreaterThanOrEqual(2, count($values));
     }
+
+    public function testDescriptionIsOneLineOfPlainText(): void
+    {
+        $activity = new Activity(EntityKey::zebra(1), 'Activity', 'Description', EntityKey::zebra(100));
+        $start = Carbon::parse('2026-03-10 08:00:00', 'UTC');
+        $text = "First <info>line\nSecond\e[2J line";
+        $frame = new Frame(Uuid::random(), $start, $start->copy()->addMinutes(90), $activity, true, null, $text);
+        $this->frameRepository->expects($this->once())->method('all')->willReturn([$frame]);
+        $this->timezoneFormatter->method('toLocal')->willReturnCallback(fn($time) => $time);
+
+        $suggestions = new CompletionSuggestions();
+        $this->autocompletion->suggest($this->createCompletionInput(''), $suggestions);
+
+        $descriptions = array_map(
+            static fn($suggestion): string => $suggestion->getDescription(),
+            $suggestions->getValueSuggestions()
+        );
+        $descriptions = implode('|', $descriptions);
+        $this->assertStringContainsString('First \\<info\\>line Second line', $descriptions);
+        $this->assertStringNotContainsString("\n", $descriptions);
+        $this->assertStringNotContainsString("\e", $descriptions);
+    }
 }

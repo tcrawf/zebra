@@ -6,7 +6,9 @@ namespace Tcrawf\Zebra\Track;
 
 use Carbon\CarbonInterface;
 use Tcrawf\Zebra\Activity\Activity;
+use Tcrawf\Zebra\Exception\ActivityNotAvailableException;
 use Tcrawf\Zebra\Exception\FrameAlreadyStartedException;
+use Tcrawf\Zebra\Exception\FrameOverlapException;
 use Tcrawf\Zebra\Exception\InvalidTimeException;
 use Tcrawf\Zebra\Exception\NoFrameStartedException;
 use Tcrawf\Zebra\Frame\FrameInterface;
@@ -27,9 +29,12 @@ interface TrackInterface
      * @param bool $gap If false, start time will be set to the previous frame's stop time
      * @param bool $isIndividual If true, frame is an individual action and doesn't require a role
      * @param RoleInterface|null $role Optional role (defaults to user's default role if not individual)
+     * @param bool $stopCurrent If true, a running frame is stopped at the start time of the new frame.
+     *   Nothing is stopped if the new frame cannot be started.
      * @return FrameInterface The started frame
      * @throws FrameAlreadyStartedException If a frame is already started
      * @throws InvalidTimeException If start time is invalid (in future, before previous frame ends)
+     * @throws ActivityNotAvailableException If the activity was deleted or its project is not active
      */
     public function start(
         Activity $activity,
@@ -37,7 +42,8 @@ interface TrackInterface
         ?CarbonInterface $startAt = null,
         bool $gap = true,
         bool $isIndividual = false,
-        ?RoleInterface $role = null
+        ?RoleInterface $role = null,
+        bool $stopCurrent = false
     ): FrameInterface;
 
     /**
@@ -46,7 +52,7 @@ interface TrackInterface
      * @param CarbonInterface|null $stopAt Optional stop time (defaults to current time)
      * @return FrameInterface The completed frame
      * @throws NoFrameStartedException If no frame is started
-     * @throws InvalidTimeException If stop time is invalid (in future, before start time)
+     * @throws InvalidTimeException If stop time is invalid (in future, not after start time)
      */
     public function stop(?CarbonInterface $stopAt = null): FrameInterface;
 
@@ -59,8 +65,11 @@ interface TrackInterface
      * @param string|null $description Optional description for the frame
      * @param bool $isIndividual If true, frame is an individual action and doesn't require a role
      * @param RoleInterface|null $role Optional role (defaults to user's default role if not individual)
+     * @param bool $allowOverlap If true, the frame may cover the same time as another frame
      * @return FrameInterface The added frame
-     * @throws InvalidTimeException If date range is invalid (fromDate > toDate)
+     * @throws InvalidTimeException If date range is invalid (fromDate >= toDate, or in the future)
+     * @throws FrameOverlapException If another frame covers part of the same time
+     * @throws ActivityNotAvailableException If the activity was deleted
      */
     public function add(
         Activity $activity,
@@ -68,7 +77,8 @@ interface TrackInterface
         CarbonInterface $toDate,
         ?string $description = null,
         bool $isIndividual = false,
-        ?RoleInterface $role = null
+        ?RoleInterface $role = null,
+        bool $allowOverlap = false
     ): FrameInterface;
 
     /**

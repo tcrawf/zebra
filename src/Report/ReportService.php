@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tcrawf\Zebra\Report;
 
 use Carbon\CarbonInterface;
+use Tcrawf\Zebra\Command\PlainText;
+use Tcrawf\Zebra\Frame\FrameDuration;
 use Tcrawf\Zebra\Frame\FrameInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
@@ -31,9 +33,9 @@ class ReportService implements ReportServiceInterface
         $totalTime = 0;
 
         foreach ($frames as $frame) {
-            $duration = $frame->getDuration();
+            $duration = FrameDuration::within($frame, $from, $to);
             if ($duration === null) {
-                continue; // Skip active frames
+                continue; // Skip active frames and frames outside of the period
             }
 
             $projectEntityKey = $frame->activity->projectEntityKey;
@@ -171,11 +173,11 @@ class ReportService implements ReportServiceInterface
 
         foreach ($report['projects'] as $project) {
             $projectTime = $this->formatDuration($project['time']);
-            $lines[] = sprintf('%s - %s', $project['name'], $projectTime);
+            $lines[] = sprintf('%s - %s', PlainText::removeControlSequences($project['name']), $projectTime);
 
             foreach ($project['activities'] as $activity) {
                 $activityTime = $this->formatDuration($activity['time']);
-                $lines[] = sprintf("\t[%s %s]", $activity['name'], $activityTime);
+                $lines[] = sprintf("\t[%s %s]", PlainText::removeControlSequences($activity['name']), $activityTime);
 
                 foreach ($activity['issueKeys'] as $issueKeyEntry) {
                     $issueKeyTime = $this->formatDuration($issueKeyEntry['time']);
@@ -202,14 +204,16 @@ class ReportService implements ReportServiceInterface
     {
         // Convert Carbon instances to ISO 8601 strings for JSON
         $jsonReport = $report;
-        $jsonReport['timespan']['from'] = $report['timespan']['from']->toIso8601String();
-        $jsonReport['timespan']['to'] = $report['timespan']['to']->toIso8601String();
+        $jsonReport['timespan']['from'] = $this->timezoneFormatter->formatLocal($report['timespan']['from']);
+        $jsonReport['timespan']['to'] = $this->timezoneFormatter->formatLocal($report['timespan']['to']);
 
         return json_encode($jsonReport, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     }
 
     /**
      * Format report as CSV.
+     * The same time is listed per project, activity and issue key. The last column names the level of a row,
+     * so that the rows of one level can be added up.
      *
      * @param array<string, mixed> $report
      * @return string CSV string
@@ -217,18 +221,18 @@ class ReportService implements ReportServiceInterface
     public function formatCsv(array $report): string
     {
         $lines = [];
-        $lines[] = 'from,to,project,activity,issue_key,time';
+        $lines[] = 'from,to,project,activity,issue_key,time,level';
 
-        $fromIso = $report['timespan']['from']->toIso8601String();
-        $toIso = $report['timespan']['to']->toIso8601String();
+        $fromIso = $this->timezoneFormatter->formatLocal($report['timespan']['from']);
+        $toIso = $this->timezoneFormatter->formatLocal($report['timespan']['to']);
 
         foreach ($report['projects'] as $project) {
             // Project-level row
             $lines[] = sprintf(
-                '%s,%s,%s,,,%d',
+                '%s,%s,%s,,,%d,project',
                 $fromIso,
                 $toIso,
-                $this->escapeCsv($project['name']),
+                Csv::escape($project['name']),
                 $project['time']
             );
 
@@ -236,23 +240,23 @@ class ReportService implements ReportServiceInterface
             foreach ($project['activities'] as $activity) {
                 // Activity-level row (without issue key)
                 $lines[] = sprintf(
-                    '%s,%s,%s,%s,,%d',
+                    '%s,%s,%s,%s,,%d,activity',
                     $fromIso,
                     $toIso,
-                    $this->escapeCsv($project['name']),
-                    $this->escapeCsv($activity['name']),
+                    Csv::escape($project['name']),
+                    Csv::escape($activity['name']),
                     $activity['time']
                 );
 
                 // Issue key-level rows
                 foreach ($activity['issueKeys'] as $issueKeyEntry) {
                     $lines[] = sprintf(
-                        '%s,%s,%s,%s,%s,%d',
+                        '%s,%s,%s,%s,%s,%d,issue_key',
                         $fromIso,
                         $toIso,
-                        $this->escapeCsv($project['name']),
-                        $this->escapeCsv($activity['name']),
-                        $this->escapeCsv($issueKeyEntry['issueKey']),
+                        Csv::escape($project['name']),
+                        Csv::escape($activity['name']),
+                        Csv::escape($issueKeyEntry['issueKey']),
                         $issueKeyEntry['time']
                     );
                 }
@@ -284,21 +288,6 @@ class ReportService implements ReportServiceInterface
     }
 
     /**
-     * Escape CSV field.
-     *
-     * @param string $field
-     * @return string
-     */
-    private function escapeCsv(string $field): string
-    {
-        if (str_contains($field, ',') || str_contains($field, '"') || str_contains($field, "\n")) {
-            return '"' . str_replace('"', '""', $field) . '"';
-        }
-
-        return $field;
-    }
-
-    /**
      * Generate a report of time spent grouped by issue-key set (order-independent) and activity.
      * Frames with the same set of issue keys (regardless of order) and same activity are grouped together.
      *
@@ -313,9 +302,9 @@ class ReportService implements ReportServiceInterface
         $totalTime = 0;
 
         foreach ($frames as $frame) {
-            $duration = $frame->getDuration();
+            $duration = FrameDuration::within($frame, $from, $to);
             if ($duration === null) {
-                continue; // Skip active frames
+                continue; // Skip active frames and frames outside of the period
             }
 
             $activityEntityKey = $frame->activityKey;
@@ -429,7 +418,7 @@ class ReportService implements ReportServiceInterface
 
             $activity = $groupData['activity'];
             $activityTime = $this->formatDuration($activity['time']);
-            $lines[] = sprintf("\t[%s %s]", $activity['name'], $activityTime);
+            $lines[] = sprintf("\t[%s %s]", PlainText::removeControlSequences($activity['name']), $activityTime);
 
             $lines[] = '';
         }
@@ -449,10 +438,10 @@ class ReportService implements ReportServiceInterface
     public function formatCsvByIssueKey(array $report): string
     {
         $lines = [];
-        $lines[] = 'from,to,issue_key,activity,time';
+        $lines[] = self::CSV_HEADER_BY_ISSUE_KEY;
 
-        $fromIso = $report['timespan']['from']->toIso8601String();
-        $toIso = $report['timespan']['to']->toIso8601String();
+        $fromIso = $this->timezoneFormatter->formatLocal($report['timespan']['from']);
+        $toIso = $this->timezoneFormatter->formatLocal($report['timespan']['to']);
 
         foreach ($report['issueKeys'] as $groupData) {
             // Join multiple issue keys with semicolon for CSV
@@ -464,8 +453,8 @@ class ReportService implements ReportServiceInterface
                 '%s,%s,%s,%s,%d',
                 $fromIso,
                 $toIso,
-                $this->escapeCsv($issueKeysStr),
-                $this->escapeCsv($activity['name']),
+                Csv::escape($issueKeysStr),
+                Csv::escape($activity['name']),
                 $groupData['time']
             );
         }

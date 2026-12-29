@@ -6,16 +6,14 @@ namespace Tcrawf\Zebra\Command\Trait;
 
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
-use Tcrawf\Zebra\Command\PhpUnitDetectionTrait;
+use Symfony\Component\Console\Output\StreamOutput;
+use Symfony\Component\Console\Terminal;
 
 /**
  * Trait for pager functionality.
- * Requires PhpUnitDetectionTrait for test environment detection.
  */
 trait PagerTrait
 {
-    use PhpUnitDetectionTrait;
-
     /**
      * Determine if pager should be used.
      *
@@ -92,6 +90,23 @@ trait PagerTrait
     }
 
     /**
+     * Display finished text, exactly as it is.
+     *
+     * @param string $content
+     * @param OutputInterface $output
+     * @param bool $usePager
+     * @return void
+     */
+    private function display(string $content, OutputInterface $output, bool $usePager): void
+    {
+        if ($usePager) {
+            $this->displayViaPager($content, $output);
+        } else {
+            $output->writeln($content, OutputInterface::OUTPUT_RAW);
+        }
+    }
+
+    /**
      * Display content via pager.
      *
      * @param string $content
@@ -100,17 +115,9 @@ trait PagerTrait
      */
     private function displayViaPager(string $content, OutputInterface $output): void
     {
-        // Check if we're running in a test environment
-        // In test environments, don't use interactive pagers to prevent hanging
-        if ($this->isPhpUnitRunning()) {
-            // PHPUnit environment detected - skip pager
-            $output->writeln($content);
-            return;
-        }
-
-        // Check if content fits on one screen - if so, don't use pager
-        if ($this->contentFitsOnOneScreen($content)) {
-            $output->writeln($content);
+        // Files and pipes need the plain content, and a short text is easier to read without a pager
+        if (!$this->isTerminal($output) || $this->contentFitsOnOneScreen($content)) {
+            $output->writeln($content, OutputInterface::OUTPUT_RAW);
             return;
         }
 
@@ -142,25 +149,14 @@ trait PagerTrait
         $tmpFile = tempnam(sys_get_temp_dir(), 'zebra_pager_');
         if ($tmpFile === false) {
             // Fallback to direct output if temp file creation fails
-            $output->writeln($content);
+            $output->writeln($content, OutputInterface::OUTPUT_RAW);
             return;
         }
 
         file_put_contents($tmpFile, $content);
 
-        // Double-check: Verify we're not in a test environment before opening pager
-        // This is a defensive check in case something changed between checks
-        // @phpstan-ignore-next-line if.alwaysFalse (defensive check - PHPStan can't detect runtime changes)
-        if ($this->isPhpUnitRunning()) {
-            // Test environment detected - output directly without pager
-            $output->writeln($content);
-            @unlink($tmpFile);
-            return;
-        }
-
         // Use proc_open with STDOUT/STDERR to allow less to detect terminal
         // less will open interactively when reading from a file if stdout is a TTY
-        // In test environments, we've already returned above, so this is safe for interactive use
         $descriptorspec = [
             0 => STDIN,  // stdin - less needs this for user interaction
             1 => STDOUT,  // stdout - less writes here
@@ -180,7 +176,7 @@ trait PagerTrait
             proc_close($process);
         } else {
             // Fallback to direct output
-            $output->writeln($content);
+            $output->writeln($content, OutputInterface::OUTPUT_RAW);
         }
 
         // Clean up temp file
@@ -198,50 +194,13 @@ trait PagerTrait
         // Count lines in content
         $lineCount = substr_count($content, "\n") + (strlen($content) > 0 && !str_ends_with($content, "\n") ? 1 : 0);
 
-        // Try to get terminal height
-        $terminalHeight = $this->getTerminalHeight();
-
-        // If we can't determine terminal height, assume it doesn't fit (use pager to be safe)
-        if ($terminalHeight === null) {
-            return false;
-        }
-
         // Content fits if it has fewer or equal lines than terminal height
         // Subtract 1 to account for prompt line
-        return $lineCount <= ($terminalHeight - 1);
+        return $lineCount <= ((new Terminal())->getHeight() - 1);
     }
 
-    /**
-     * Get terminal height.
-     *
-     * @return int|null Terminal height in lines, or null if unable to determine
-     */
-    private function getTerminalHeight(): ?int
+    private function isTerminal(OutputInterface $output): bool
     {
-        // Try to get terminal size using stty (Unix/Linux/Mac)
-        if (PHP_OS_FAMILY !== 'Windows' && function_exists('shell_exec')) {
-            $sttyOutput = @shell_exec('stty size 2>/dev/null');
-            if ($sttyOutput !== null && preg_match('/\d+\s+(\d+)/', trim($sttyOutput), $matches)) {
-                return (int) $matches[1];
-            }
-        }
-
-        // Try environment variable (some terminals set this)
-        $lines = getenv('LINES');
-        if ($lines !== false && is_numeric($lines)) {
-            return (int) $lines;
-        }
-
-        // Try tput (if available)
-        if (PHP_OS_FAMILY !== 'Windows' && function_exists('shell_exec')) {
-            $tputOutput = @shell_exec('tput lines 2>/dev/null');
-            if ($tputOutput !== null && is_numeric(trim($tputOutput))) {
-                return (int) trim($tputOutput);
-            }
-        }
-
-        // Default to 24 lines if we can't determine (common terminal default)
-        // Return null to indicate we couldn't determine, so pager will be used
-        return null;
+        return $output instanceof StreamOutput && stream_isatty($output->getStream());
     }
 }

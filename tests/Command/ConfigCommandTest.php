@@ -4,17 +4,23 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Tests\Command;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\MockObject\MockObject;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Tester\CommandTester;
 use Tcrawf\Zebra\Command\ConfigCommand;
 use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
-use bovigo\vfs\vfsStream;
-use bovigo\vfs\vfsStreamDirectory;
+use Tcrawf\Zebra\Editor\EditorException;
+use Tcrawf\Zebra\Editor\ExternalEditor;
+use Tcrawf\Zebra\Tests\Helper\HomeEnvironmentTrait;
+use org\bovigo\vfs\vfsStream;
+use org\bovigo\vfs\vfsStreamDirectory;
 
 class ConfigCommandTest extends TestCase
 {
+    use HomeEnvironmentTrait;
+
     private ConfigFileStorageInterface&MockObject $configStorage;
     private ConfigCommand $command;
     private CommandTester $commandTester;
@@ -25,7 +31,7 @@ class ConfigCommandTest extends TestCase
     {
         $this->root = vfsStream::setup('test');
         $this->testHomeDir = $this->root->url();
-        putenv('HOME=' . $this->testHomeDir);
+        $this->setupHomeEnvironment($this->testHomeDir);
 
         $this->configStorage = $this->createMock(ConfigFileStorageInterface::class);
 
@@ -38,7 +44,7 @@ class ConfigCommandTest extends TestCase
 
     protected function tearDown(): void
     {
-        putenv('HOME');
+        $this->restoreHomeEnvironment();
     }
 
     public function testCommandName(): void
@@ -191,181 +197,95 @@ class ConfigCommandTest extends TestCase
         $this->assertEquals(0, $this->commandTester->getStatusCode());
     }
 
-    public function testEditOptionShowsSynopsis(): void
+    public function testEditSavesValidConfiguration(): void
     {
-        // When --edit is used, it tries to access filePath property which doesn't exist on mocks
-        // We'll use a real ConfigFileStorage instance for this test
-        $realStorage = new \Tcrawf\Zebra\Config\ConfigFileStorage();
-        $command = new ConfigCommand($realStorage);
+        $this->configStorage->method('read')->willReturn(['user' => ['id' => 1]]);
+        $this->configStorage->expects($this->once())->method('write')->with(['user' => ['id' => 2]]);
 
-        $application = new Application();
-        $application->add($command);
-        $commandTester = new CommandTester($command);
+        $tester = $this->createEditTester(['{"user": {"id": 2}}']);
 
-        // Set PHPUNIT_RUNNING to prevent editor from actually opening
-        $originalPhpunitRunning = getenv('PHPUNIT_RUNNING');
-        putenv('PHPUNIT_RUNNING=1');
+        $this->assertSame(0, $tester->execute(['--edit' => true]));
+    }
 
-        try {
-            $commandTester->execute(['--edit' => true]);
-            // The command should attempt to edit, but in test environment it may fail gracefully
-            // We just verify it doesn't crash with a reflection error
-            $this->assertIsInt($commandTester->getStatusCode());
-        } finally {
-            if ($originalPhpunitRunning !== false) {
-                putenv('PHPUNIT_RUNNING=' . $originalPhpunitRunning);
-            } else {
-                putenv('PHPUNIT_RUNNING');
+    public function testEditWithoutChangeSavesNothing(): void
+    {
+        $this->configStorage->method('read')->willReturn([]);
+        $this->configStorage->expects($this->never())->method('write');
+
+        $tester = $this->createEditTester([null]);
+
+        $this->assertSame(0, $tester->execute(['--edit' => true]));
+        $this->assertStringContainsString('No changes made', $tester->getDisplay());
+    }
+
+    #[DataProvider('invalidConfigurationProvider')]
+    public function testEditDoesNotSaveInvalidConfiguration(string $content): void
+    {
+        $this->configStorage->method('read')->willReturn(['user' => ['id' => 1]]);
+        $this->configStorage->expects($this->never())->method('write');
+
+        $tester = $this->createEditTester([$content]);
+        $tester->setInputs(['no']);
+
+        $this->assertSame(1, $tester->execute(['--edit' => true]));
+        $this->assertStringContainsString('Nothing was saved', $tester->getDisplay());
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function invalidConfigurationProvider(): array
+    {
+        return [
+            'invalid JSON' => ['{"user": '],
+            'number' => ['123'],
+            'list' => ['[1, 2]'],
+            'empty file' => [''],
+        ];
+    }
+
+    public function testEditContinuesWithTheEditedTextAfterAnError(): void
+    {
+        $this->configStorage->method('read')->willReturn([]);
+        $this->configStorage->expects($this->once())->method('write')->with(['a' => 1]);
+
+        $contents = [];
+        $editor = $this->createStub(ExternalEditor::class);
+        $editor->method('edit')->willReturnCallback(static function (string $content) use (&$contents): string {
+            $contents[] = $content;
+            return count($contents) === 1 ? '{"a": 1' : '{"a": 1}';
+        });
+        $tester = new CommandTester(new ConfigCommand($this->configStorage, $editor));
+        $tester->setInputs(['yes']);
+
+        $this->assertSame(0, $tester->execute(['--edit' => true]));
+        $this->assertSame(['{}', '{"a": 1'], $contents);
+    }
+
+    public function testEditReportsEditorFailure(): void
+    {
+        $this->configStorage->method('read')->willReturn([]);
+        $this->configStorage->expects($this->never())->method('write');
+        $editor = $this->createStub(ExternalEditor::class);
+        $editor->method('edit')->willThrowException(new EditorException('The editor failed.'));
+        $tester = new CommandTester(new ConfigCommand($this->configStorage, $editor));
+
+        $this->assertSame(1, $tester->execute(['--edit' => true]));
+        $this->assertStringContainsString('The editor failed.', $tester->getDisplay());
+    }
+
+    /**
+     * @param list<string|null> $results Edited content per call, null for no change
+     */
+    private function createEditTester(array $results): CommandTester
+    {
+        $editor = $this->createStub(ExternalEditor::class);
+        $editor->method('edit')->willReturnCallback(
+            static function (string $content) use (&$results): string {
+                return array_shift($results) ?? $content;
             }
-        }
-    }
+        );
 
-    public function testGetEditorReturnsDefaultWhenNoEnvVar(): void
-    {
-        $originalVisual = getenv('VISUAL');
-        $originalEditor = getenv('EDITOR');
-        putenv('VISUAL');
-        putenv('EDITOR');
-
-        try {
-            $reflection = new \ReflectionClass($this->command);
-            $method = $reflection->getMethod('getEditor');
-            $method->setAccessible(true);
-
-            $result = $method->invoke($this->command);
-
-            // Should return a default editor (vi, vim, nano, or notepad)
-            $this->assertNotEmpty($result);
-            $this->assertIsString($result);
-        } finally {
-            if ($originalVisual !== false) {
-                putenv('VISUAL=' . $originalVisual);
-            }
-            if ($originalEditor !== false) {
-                putenv('EDITOR=' . $originalEditor);
-            }
-        }
-    }
-
-    public function testGetEditorUsesVisualEnvVar(): void
-    {
-        $originalVisual = getenv('VISUAL');
-        putenv('VISUAL=vim');
-
-        try {
-            $reflection = new \ReflectionClass($this->command);
-            $method = $reflection->getMethod('getEditor');
-            $method->setAccessible(true);
-
-            $result = $method->invoke($this->command);
-
-            // Should use VISUAL if valid
-            $this->assertNotEmpty($result);
-        } finally {
-            if ($originalVisual !== false) {
-                putenv('VISUAL=' . $originalVisual);
-            } else {
-                putenv('VISUAL');
-            }
-        }
-    }
-
-    public function testGetEditorUsesEditorEnvVar(): void
-    {
-        $originalVisual = getenv('VISUAL');
-        $originalEditor = getenv('EDITOR');
-        putenv('VISUAL');
-        putenv('EDITOR=nano');
-
-        try {
-            $reflection = new \ReflectionClass($this->command);
-            $method = $reflection->getMethod('getEditor');
-            $method->setAccessible(true);
-
-            $result = $method->invoke($this->command);
-
-            // Should use EDITOR if VISUAL is not set
-            $this->assertNotEmpty($result);
-        } finally {
-            if ($originalVisual !== false) {
-                putenv('VISUAL=' . $originalVisual);
-            } else {
-                putenv('VISUAL');
-            }
-            if ($originalEditor !== false) {
-                putenv('EDITOR=' . $originalEditor);
-            } else {
-                putenv('EDITOR');
-            }
-        }
-    }
-
-    public function testNormalizePathWithValidAbsolutePath(): void
-    {
-        $reflection = new \ReflectionClass($this->command);
-        $method = $reflection->getMethod('normalizePath');
-        $method->setAccessible(true);
-
-        if (PHP_OS_FAMILY === 'Windows') {
-            $result = $method->invoke($this->command, 'C:\\Users\\test\\file.txt');
-            $this->assertNotNull($result);
-        } else {
-            $result = $method->invoke($this->command, '/home/user/file.txt');
-            $this->assertNotNull($result);
-            $this->assertEquals('/home/user/file.txt', $result);
-        }
-    }
-
-    public function testNormalizePathRejectsTraversal(): void
-    {
-        $reflection = new \ReflectionClass($this->command);
-        $method = $reflection->getMethod('normalizePath');
-        $method->setAccessible(true);
-
-        $result = $method->invoke($this->command, '/etc/../../etc/passwd');
-
-        // Should reject directory traversal
-        $this->assertNull($result);
-    }
-
-    public function testNormalizePathHandlesCurrentDirectory(): void
-    {
-        $reflection = new \ReflectionClass($this->command);
-        $method = $reflection->getMethod('normalizePath');
-        $method->setAccessible(true);
-
-        if (PHP_OS_FAMILY !== 'Windows') {
-            $result = $method->invoke($this->command, '/home/user/./file.txt');
-            $this->assertNotNull($result);
-            $this->assertStringNotContainsString('./', $result);
-        }
-    }
-
-    public function testGetConfigFilePath(): void
-    {
-        $this->configStorage
-            ->method('read')
-            ->willReturn([]);
-
-        // Create a mock that has a filePath property
-        $reflection = new \ReflectionClass($this->configStorage);
-        if (!$reflection->hasProperty('filePath')) {
-            // If the mock doesn't have the property, we'll skip this test
-            $this->markTestSkipped('ConfigFileStorage mock does not have filePath property');
-            return;
-        }
-
-        $reflection = new \ReflectionClass($this->command);
-        $method = $reflection->getMethod('getConfigFilePath');
-        $method->setAccessible(true);
-
-        // This may fail if the mock doesn't have the property, which is expected
-        try {
-            $result = $method->invoke($this->command);
-            $this->assertIsString($result);
-        } catch (\ReflectionException $e) {
-            // Expected if mock doesn't have the property
-            $this->markTestSkipped('Cannot access filePath property on mock');
-        }
+        return new CommandTester(new ConfigCommand($this->configStorage, $editor));
     }
 }

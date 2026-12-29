@@ -89,12 +89,12 @@ class LocalProjectRepository implements LocalProjectRepositoryInterface
     public function getByNameLike(string $name): array
     {
         $projects = $this->all();
-        $nameLower = strtolower($name);
+        $nameLower = mb_strtolower($name);
         $startsWithMatches = [];
         $containsMatches = [];
 
         foreach ($projects as $project) {
-            $projectNameLower = trim(strtolower($project->name));
+            $projectNameLower = trim(mb_strtolower($project->name));
 
             // Prioritize "starts with" matches
             if (str_starts_with($projectNameLower, $nameLower)) {
@@ -115,6 +115,7 @@ class LocalProjectRepository implements LocalProjectRepositoryInterface
 
     /**
      * Get a local project by activity entity key.
+     * Includes inactive projects, because time was tracked on them before they were closed.
      *
      * @param EntityKeyInterface $activityEntityKey The activity's entity key
      * @return ProjectInterface|null
@@ -130,7 +131,7 @@ class LocalProjectRepository implements LocalProjectRepositoryInterface
         }
 
         $activityUuidString = $activityEntityKey->id->getHex();
-        $projects = $this->all();
+        $projects = $this->all([]);
 
         return array_find(
             $projects,
@@ -193,7 +194,7 @@ class LocalProjectRepository implements LocalProjectRepositoryInterface
      */
     public function create(string $name, string $description, int $status = 1): ProjectInterface
     {
-        $uuid = Uuid::random();
+        $uuid = Uuid::unused(array_keys($this->loadFromStorage()));
         $projectEntityKey = EntityKey::local($uuid);
 
         $project = new Project(
@@ -285,11 +286,7 @@ class LocalProjectRepository implements LocalProjectRepositoryInterface
             );
         }
 
-        $projects = $this->loadFromStorage();
-        $uuidString = $entityKey->id->getHex();
-
-        unset($projects[$uuidString]);
-        $this->saveAllProjects($projects);
+        $this->changeStoredProject($entityKey->toString(), null);
     }
 
     /**
@@ -401,57 +398,51 @@ class LocalProjectRepository implements LocalProjectRepositoryInterface
      */
     private function saveProject(ProjectInterface $project): void
     {
-        $projects = $this->loadFromStorage();
-        $uuidString = $project->entityKey->id instanceof UuidInterface
-            ? $project->entityKey->id->getHex()
-            : (string) $project->entityKey->id;
-
-        $projects[$uuidString] = $project;
-        $this->saveAllProjects($projects);
+        $this->changeStoredProject($project->entityKey->toString(), $this->convertProjectToArray($project));
     }
 
     /**
-     * Save all projects to storage.
+     * Replace or remove one project. The other projects are taken from the file and not from the cache, because
+     * another command may have changed them in the meantime.
      *
-     * @param array<string, ProjectInterface> $projects
+     * @param string $uuid
+     * @param array<string, mixed>|null $projectData Null to remove the project
      * @return void
      */
-    private function saveAllProjects(array $projects): void
+    private function changeStoredProject(string $uuid, ?array $projectData): void
     {
-        $storage = new LocalProjectFileStorage($this->filename);
-        $data = [];
+        (new LocalProjectFileStorage($this->filename))->modify(
+            static function (array $data) use ($uuid, $projectData): array {
+                if ($projectData !== null) {
+                    $data[$uuid] = $projectData;
+                } else {
+                    unset($data[$uuid]);
+                }
 
-        foreach ($projects as $project) {
-            $uuidString = $project->entityKey->id instanceof UuidInterface
-                ? $project->entityKey->id->getHex()
-                : (string) $project->entityKey->id;
-
-            $projectData = [
-                'id' => $uuidString,
-                'name' => $project->name,
-                'description' => $project->description,
-                'status' => $project->status,
-                'activities' => [],
-            ];
-
-            foreach ($project->activities as $activity) {
-                $activityUuidString = $activity->entityKey->id instanceof UuidInterface
-                    ? $activity->entityKey->id->getHex()
-                    : (string) $activity->entityKey->id;
-
-                $projectData['activities'][] = [
-                    'id' => $activityUuidString,
-                    'name' => $activity->name,
-                    'description' => $activity->description,
-                    'alias' => $activity->alias,
-                ];
+                return $data;
             }
+        );
+        self::$projectCache = null;
+    }
 
-            $data[$uuidString] = $projectData;
-        }
-
-        $storage->write($data);
-        self::$projectCache = $projects;
+    /**
+     * @param ProjectInterface $project
+     * @return array<string, mixed>
+     */
+    private function convertProjectToArray(ProjectInterface $project): array
+    {
+        return [
+            'id' => $project->entityKey->toString(),
+            'name' => $project->name,
+            'description' => $project->description,
+            'status' => $project->status,
+            'activities' => array_map(static fn(ActivityInterface $activity): array => [
+                'id' => $activity->entityKey->toString(),
+                'name' => $activity->name,
+                'description' => $activity->description,
+                'alias' => $activity->alias,
+            ], array_values($project->activities)),
+        ];
     }
 
     /**

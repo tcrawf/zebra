@@ -7,6 +7,8 @@ namespace Tcrawf\Zebra\Command\Autocompletion;
 use Symfony\Component\Console\Completion\CompletionInput;
 use Symfony\Component\Console\Completion\CompletionSuggestions;
 use Symfony\Component\Console\Completion\Suggestion;
+use Tcrawf\Zebra\Command\PlainText;
+use Tcrawf\Zebra\Frame\FrameFormatter;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 
@@ -57,10 +59,7 @@ class FrameAutocompletion
                     $stopLocal?->format('H:i') ?? '--:--'
                 );
 
-                $duration = $frame->getDuration();
-                $durationFormatted = $duration !== null
-                    ? $this->formatDuration($duration)
-                    : 'N/A';
+                $durationFormatted = FrameFormatter::getDurationFormatted($frame) ?? 'N/A';
 
                 $activityDisplay = $frame->activity->alias ?? $frame->activity->name;
                 $description = $frame->description !== '' ? $frame->description : '(no description)';
@@ -77,24 +76,9 @@ class FrameAutocompletion
                 // Use Suggestion object with description
                 // Note: Bash completion may only show the value, but other shells (zsh, fish) will show descriptions
                 $suggestions->suggestValue(
-                    new Suggestion($frame->uuid, $descriptionText)
+                    new Suggestion($frame->uuid, PlainText::format(str_replace("\n", ' ', $descriptionText)))
                 );
             }
         }
-    }
-
-    /**
-     * Format duration in HH:MM:SS format.
-     *
-     * @param int $seconds
-     * @return string
-     */
-    private function formatDuration(int $seconds): string
-    {
-        $hours = floor($seconds / 3600);
-        $minutes = floor(($seconds % 3600) / 60);
-        $secs = $seconds % 60;
-
-        return sprintf('%02d:%02d:%02d', $hours, $minutes, $secs);
     }
 }

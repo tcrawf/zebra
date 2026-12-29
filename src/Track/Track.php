@@ -8,13 +8,17 @@ use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Tcrawf\Zebra\Activity\Activity;
 use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
+use Tcrawf\Zebra\Exception\ActivityNotAvailableException;
 use Tcrawf\Zebra\Exception\FrameAlreadyStartedException;
+use Tcrawf\Zebra\Exception\FrameOverlapException;
 use Tcrawf\Zebra\Exception\InvalidTimeException;
 use Tcrawf\Zebra\Exception\NoFrameStartedException;
 use Tcrawf\Zebra\Frame\FrameFactory;
 use Tcrawf\Zebra\Frame\FrameInterface;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
+use Tcrawf\Zebra\Project\ProjectInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
+use Tcrawf\Zebra\Project\ProjectStatus;
 use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
@@ -38,7 +42,6 @@ readonly class Track implements TrackInterface
         private FrameRepositoryInterface $frameRepository,
         /** @phpstan-ignore-next-line property.onlyWritten */
         private ConfigFileStorageInterface $config,
-        /** @phpstan-ignore-next-line property.onlyWritten */
         private ProjectRepositoryInterface $projectRepository,
         private UserRepositoryInterface $userRepository,
         private TimezoneFormatter $timezoneFormatter
@@ -54,9 +57,12 @@ readonly class Track implements TrackInterface
      * @param bool $gap If false, start time will be set to the previous frame's stop time
      * @param bool $isIndividual If true, frame is an individual action and doesn't require a role
      * @param RoleInterface|null $role Optional role (defaults to user's default role if not individual)
+     * @param bool $stopCurrent If true, a running frame is stopped at the start time of the new frame.
+     *   Nothing is stopped if the new frame cannot be started.
      * @return FrameInterface The started frame
      * @throws FrameAlreadyStartedException If a frame is already started
      * @throws InvalidTimeException If start time is invalid (in future, before previous frame ends)
+     * @throws ActivityNotAvailableException If the activity was deleted or its project is not active
      */
     public function start(
         Activity $activity,
@@ -64,38 +70,23 @@ readonly class Track implements TrackInterface
         ?CarbonInterface $startAt = null,
         bool $gap = true,
         bool $isIndividual = false,
-        ?RoleInterface $role = null
+        ?RoleInterface $role = null,
+        bool $stopCurrent = false
     ): FrameInterface {
         // Check if frame is already started
         $currentFrame = $this->frameRepository->getCurrent();
-        if ($currentFrame !== null) {
-            // Convert start time to system timezone for display
-            $startTimeLocal = $this->timezoneFormatter->toLocal($currentFrame->startTime);
-            $roleInfo = $currentFrame->isIndividual
-                ? 'Individual'
-                : ($currentFrame->role !== null ? $currentFrame->role->name : 'No role');
-            throw new FrameAlreadyStartedException(
-                sprintf(
-                    'A frame is already started. Stop or cancel the current frame before starting a new one. ' .
-                    'Current frame: UUID=%s, Start=%s, Activity=%s, Role=%s',
-                    $currentFrame->uuid,
-                    $startTimeLocal->toIso8601String(),
-                    $currentFrame->activity->name,
-                    $roleInfo
-                )
-            );
+        if ($currentFrame !== null && !$stopCurrent) {
+            throw FrameAlreadyStartedException::with($currentFrame);
         }
 
         // Determine start time
         $now = Carbon::now()->utc();
         $startTime = $startAt !== null ? $startAt->utc() : $now;
+        $lastFrame = $this->getLastFrame();
 
-        // Handle gap/no-gap logic
-        if (!$gap) {
-            $lastFrame = $this->getLastFrame();
-            if ($lastFrame !== null && $lastFrame->stopTime !== null) {
-                $startTime = $lastFrame->stopTime;
-            }
+        // Handle no-gap logic. A running frame is stopped at the start time, so there is no gap in this case.
+        if (!$gap && $currentFrame === null && $lastFrame?->stopTime !== null) {
+            $startTime = $lastFrame->stopTime;
         }
 
         // Validate start time isn't in the future
@@ -109,49 +100,28 @@ readonly class Track implements TrackInterface
             );
         }
 
-        // Validate start time isn't before previous frame ends (if gap is true)
-        if ($gap) {
-            $lastFrame = $this->getLastFrame();
-            if ($lastFrame !== null && $lastFrame->stopTime !== null) {
-                if ($startTime->lt($lastFrame->stopTime)) {
-                    $startTimeLocal = $this->timezoneFormatter->toLocal($startTime);
-                    $lastFrameStopLocal = $this->timezoneFormatter->toLocal($lastFrame->stopTime);
-                    throw new InvalidTimeException(
-                        'Cannot start a frame before the previous frame ends. ' .
-                        "Start time: {$startTimeLocal->toIso8601String()}, " .
-                        "Previous frame stop time: {$lastFrameStopLocal->toIso8601String()}"
-                    );
-                }
-            }
+        // Validate start time isn't before previous frame ends
+        if ($lastFrame?->stopTime !== null && $startTime->lt($lastFrame->stopTime)) {
+            $startTimeLocal = $this->timezoneFormatter->toLocal($startTime);
+            $lastFrameStopLocal = $this->timezoneFormatter->toLocal($lastFrame->stopTime);
+            throw new InvalidTimeException(
+                'Cannot start a frame before the previous frame ends. ' .
+                "Start time: {$startTimeLocal->toIso8601String()}, " .
+                "Previous frame stop time: {$lastFrameStopLocal->toIso8601String()}"
+            );
         }
 
-        // Validate: if activity requires role and not individual, role must be provided
-        if ($activity->roleRequired && !$isIndividual && $role === null) {
-            $defaultRole = $this->userRepository->getCurrentUserDefaultRole();
-            if ($defaultRole === null) {
-                throw new \RuntimeException(
-                    'Activity requires a role. ' .
-                    'Either provide a role with --role option or mark the frame as individual ' .
-                    'with --individual flag. ' .
-                    'No default role found. Please configure user.defaultRole.id in config.json.'
-                );
-            }
-            $role = $defaultRole;
+        if ($currentFrame !== null) {
+            $this->assertCanStop($currentFrame, $startTime);
         }
 
-        // Get role (use provided role or default to user's default role, unless individual)
-        if (!$isIndividual) {
-            if ($role === null) {
-                $role = $this->userRepository->getCurrentUserDefaultRole();
-                if ($role === null) {
-                    throw new \RuntimeException(
-                        'No default role found. Please configure user.defaultRole.id in config.json.'
-                    );
-                }
-            }
-        } else {
-            // Individual frames don't require a role
-            $role = null;
+        $project = $this->getProjectOfActivity($activity);
+        if ($project->status !== ProjectStatus::Active->value) {
+            throw new ActivityNotAvailableException(sprintf(
+                'Cannot track time on activity "%s": its project "%s" is not active. Choose another activity.',
+                $activity->name,
+                $project->name
+            ));
         }
 
         // Create frame
@@ -160,11 +130,16 @@ readonly class Track implements TrackInterface
             null, // No stop time (active frame)
             $activity,
             $isIndividual,
-            $role,
+            $this->getRoleForNewFrame($activity, $isIndividual, $role),
             $description ?? '',
             null,
             $this->frameRepository->allocateUnusedFrameUuid()
         );
+
+        // Everything is validated, so a failed start cannot leave the user without a running frame
+        if ($currentFrame !== null) {
+            $this->frameRepository->completeCurrent($startTime);
+        }
 
         // Save as current frame
         $this->frameRepository->saveCurrent($frame);
@@ -178,7 +153,7 @@ readonly class Track implements TrackInterface
      * @param CarbonInterface|null $stopAt Optional stop time (defaults to current time)
      * @return FrameInterface The completed frame
      * @throws NoFrameStartedException If no frame is started
-     * @throws InvalidTimeException If stop time is invalid (in future, before start time)
+     * @throws InvalidTimeException If stop time is invalid (in future, not after start time)
      */
     public function stop(?CarbonInterface $stopAt = null): FrameInterface
     {
@@ -203,16 +178,7 @@ readonly class Track implements TrackInterface
             );
         }
 
-        // Validate stop time isn't before start time
-        if ($stopTime->lt($currentFrame->startTime)) {
-            $stopTimeLocal = $this->timezoneFormatter->toLocal($stopTime);
-            $startTimeLocal = $this->timezoneFormatter->toLocal($currentFrame->startTime);
-            throw new InvalidTimeException(
-                'Cannot stop a frame before it starts. ' .
-                "Stop time: {$stopTimeLocal->toIso8601String()}, " .
-                "Start time: {$startTimeLocal->toIso8601String()}"
-            );
-        }
+        $this->assertCanStop($currentFrame, $stopTime);
 
         // Complete the current frame
         return $this->frameRepository->completeCurrent($stopTime);
@@ -227,8 +193,11 @@ readonly class Track implements TrackInterface
      * @param string|null $description Optional description for the frame
      * @param bool $isIndividual If true, frame is an individual action and doesn't require a role
      * @param RoleInterface|null $role Optional role (defaults to user's default role if not individual)
+     * @param bool $allowOverlap If true, the frame may cover the same time as another frame
      * @return FrameInterface The added frame
-     * @throws InvalidTimeException If date range is invalid (fromDate > toDate)
+     * @throws InvalidTimeException If date range is invalid (fromDate >= toDate, or in the future)
+     * @throws FrameOverlapException If another frame covers part of the same time
+     * @throws ActivityNotAvailableException If the activity was deleted
      */
     public function add(
         Activity $activity,
@@ -236,16 +205,18 @@ readonly class Track implements TrackInterface
         CarbonInterface $toDate,
         ?string $description = null,
         bool $isIndividual = false,
-        ?RoleInterface $role = null
+        ?RoleInterface $role = null,
+        bool $allowOverlap = false
     ): FrameInterface {
         // Normalize to UTC
         $fromTime = $fromDate->utc();
         $toTime = $toDate->utc();
 
+        $fromTimeLocal = $this->timezoneFormatter->toLocal($fromTime);
+        $toTimeLocal = $this->timezoneFormatter->toLocal($toTime);
+
         // Validate date range
         if ($fromTime->gt($toTime)) {
-            $fromTimeLocal = $this->timezoneFormatter->toLocal($fromTime);
-            $toTimeLocal = $this->timezoneFormatter->toLocal($toTime);
             throw new InvalidTimeException(
                 'Cannot add a frame where start time is after stop time. ' .
                 "Start time: {$fromTimeLocal->toIso8601String()}, " .
@@ -253,34 +224,24 @@ readonly class Track implements TrackInterface
             );
         }
 
-        // Validate: if activity requires role and not individual, role must be provided
-        if ($activity->roleRequired && !$isIndividual && $role === null) {
-            $defaultRole = $this->userRepository->getCurrentUserDefaultRole();
-            if ($defaultRole === null) {
-                throw new \RuntimeException(
-                    'Activity requires a role. ' .
-                    'Either provide a role with --role option or mark the frame as individual ' .
-                    'with --individual flag. ' .
-                    'No default role found. Please configure user.defaultRole.id in config.json.'
-                );
-            }
-            $role = $defaultRole;
+        if ($fromTime->getTimestamp() === $toTime->getTimestamp()) {
+            throw new InvalidTimeException(
+                'Cannot add a frame without duration. ' .
+                "Start and stop time are both {$fromTimeLocal->toIso8601String()}."
+            );
         }
 
-        // Get role (use provided role or default to user's default role, unless individual)
-        if (!$isIndividual) {
-            if ($role === null) {
-                $role = $this->userRepository->getCurrentUserDefaultRole();
-                if ($role === null) {
-                    throw new \RuntimeException(
-                        'No default role found. Please configure user.defaultRole.id in config.json.'
-                    );
-                }
-            }
-        } else {
-            // Individual frames don't require a role
-            $role = null;
+        $now = Carbon::now()->utc();
+        if ($toTime->gt($now)) {
+            $nowLocal = $this->timezoneFormatter->toLocal($now);
+            throw new InvalidTimeException(
+                'Cannot add a frame that ends in the future. ' .
+                "Stop time: {$toTimeLocal->toIso8601String()}, " .
+                "Current time: {$nowLocal->toIso8601String()}"
+            );
         }
+
+        $this->getProjectOfActivity($activity);
 
         // Create frame
         $frame = FrameFactory::create(
@@ -288,11 +249,16 @@ readonly class Track implements TrackInterface
             $toTime,
             $activity,
             $isIndividual,
-            $role,
+            $this->getRoleForNewFrame($activity, $isIndividual, $role),
             $description ?? '',
             null,
             $this->frameRepository->allocateUnusedFrameUuid()
         );
+
+        $overlappingFrame = $allowOverlap ? null : $this->frameRepository->findOverlapping($frame);
+        if ($overlappingFrame !== null) {
+            throw FrameOverlapException::with($overlappingFrame);
+        }
 
         // Save frame
         $this->frameRepository->save($frame);
@@ -372,5 +338,72 @@ readonly class Track implements TrackInterface
         });
 
         return $validFrames[0];
+    }
+
+    /**
+     * @throws InvalidTimeException If the frame would have no or a negative duration
+     */
+    private function assertCanStop(FrameInterface $currentFrame, CarbonInterface $stopTime): void
+    {
+        $startTime = $currentFrame->startTime;
+        if ($stopTime->getTimestamp() === $startTime->getTimestamp()) {
+            throw new InvalidTimeException(
+                'Cannot stop a frame at the time it starts, because it would have no duration. ' .
+                'Discard it with "zebra cancel", or give another time with --at. ' .
+                "Start time: {$this->timezoneFormatter->toLocal($startTime)->toIso8601String()}"
+            );
+        }
+
+        if ($stopTime->lt($startTime)) {
+            $stopTimeLocal = $this->timezoneFormatter->toLocal($stopTime);
+            $startTimeLocal = $this->timezoneFormatter->toLocal($startTime);
+            throw new InvalidTimeException(
+                'Cannot stop a frame before it starts. ' .
+                "Stop time: {$stopTimeLocal->toIso8601String()}, " .
+                "Start time: {$startTimeLocal->toIso8601String()}"
+            );
+        }
+    }
+
+    /**
+     * Get the project of an activity.
+     * Frames show a placeholder for a deleted activity, but new time must not be tracked on it.
+     *
+     * @throws ActivityNotAvailableException
+     */
+    private function getProjectOfActivity(Activity $activity): ProjectInterface
+    {
+        $project = $this->projectRepository->getByActivityId($activity->entityKey);
+        if ($project === null) {
+            throw new ActivityNotAvailableException(sprintf(
+                'The activity with ID %s no longer exists. Choose another activity.',
+                $activity->entityKey->toString()
+            ));
+        }
+
+        return $project;
+    }
+
+    /**
+     * Get the provided role or the default role of the user. Individual frames have no role.
+     */
+    private function getRoleForNewFrame(Activity $activity, bool $isIndividual, ?RoleInterface $role): ?RoleInterface
+    {
+        if ($isIndividual) {
+            return null;
+        }
+
+        $role ??= $this->userRepository->getCurrentUserDefaultRole();
+        if ($role === null) {
+            throw new \RuntimeException(
+                ($activity->roleRequired
+                    ? 'Activity requires a role. Either provide a role with --role option or mark the frame as ' .
+                        'individual with --individual flag. '
+                    : '') .
+                'No default role found. Please configure user.defaultRole.id in config.json.'
+            );
+        }
+
+        return $role;
     }
 }

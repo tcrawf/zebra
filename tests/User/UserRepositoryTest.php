@@ -9,6 +9,7 @@ use Tcrawf\Zebra\Cache\CacheFileStorageFactoryInterface;
 use Tcrawf\Zebra\Config\ConfigFileStorage;
 use Tcrawf\Zebra\FileStorage\FileStorageInterface;
 use Tcrawf\Zebra\Role\Role;
+use Tcrawf\Zebra\Tests\Helper\InMemoryFileStorage;
 use Tcrawf\Zebra\Tests\Helper\RepositoryTestCase;
 use Tcrawf\Zebra\User\UserApiServiceInterface;
 use Tcrawf\Zebra\User\UserRepository;
@@ -260,16 +261,15 @@ class UserRepositoryTest extends RepositoryTestCase
         // Second call: getById to fetch and cache the user
         $cacheStorage = $this->createMock(FileStorageInterface::class);
         $this->cacheStorageFactory
-            ->expects($this->exactly(3))
+            ->expects($this->exactly(2))
             ->method('create')
             ->with('user_500.json')
             ->willReturn($cacheStorage);
 
         $cacheStorage
-            ->expects($this->exactly(2))
+            ->expects($this->once())
             ->method('read')
             ->willReturnOnConsecutiveCalls(
-                [], // Cache empty
                 [ // After saving
                     'user' => [
                         'id' => $userId,
@@ -332,28 +332,25 @@ class UserRepositoryTest extends RepositoryTestCase
 
         $cacheStorage = $this->createMock(FileStorageInterface::class);
         $this->cacheStorageFactory
-            ->expects($this->exactly(3))
+            ->expects($this->exactly(2))
             ->method('create')
             ->with('user_700.json')
             ->willReturn($cacheStorage);
 
         $cacheStorage
-            ->expects($this->exactly(2))
+            ->expects($this->once())
             ->method('read')
-            ->willReturnOnConsecutiveCalls(
-                [],
-                [
-                    'user' => [
-                        'id' => $userId,
-                        'username' => 'ebrown',
-                        'firstname' => 'Eva',
-                        'lastname' => 'Brown',
-                        'name' => 'Eva Brown',
-                        'email' => 'eva.brown@example.com',
-                    ],
-                    'roles' => []
-                ]
-            );
+            ->willReturn([
+                'user' => [
+                    'id' => $userId,
+                    'username' => 'ebrown',
+                    'firstname' => 'Eva',
+                    'lastname' => 'Brown',
+                    'name' => 'Eva Brown',
+                    'email' => 'eva.brown@example.com',
+                ],
+                'roles' => []
+            ]);
 
         $this->apiService
             ->expects($this->once())
@@ -1442,5 +1439,19 @@ class UserRepositoryTest extends RepositoryTestCase
         $this->assertNotNull($role);
         $this->assertEquals(140, $role->id);
         $this->assertEquals('Admin', $role->name);
+    }
+
+    public function testGetByEmailIgnoresOutdatedCache(): void
+    {
+        $user = ['id' => 42, 'email' => 'test@example.com'];
+        $cache = new InMemoryFileStorage(['user' => $user, 'roles' => [['id' => 7]]]);
+        $this->cacheStorageFactory->method('create')->willReturn($cache);
+        $this->apiService->method('fetchAll')->willReturn([42 => $user]);
+        $this->apiService->method('fetchById')->willReturn(['user' => $user, 'roles' => [['id' => 7], ['id' => 9]]]);
+
+        $roles = $this->repository->getByEmail('test@example.com')?->roles ?? [];
+
+        $this->assertSame([7, 9], array_column($roles, 'id'));
+        $this->assertCount(2, $cache->read()['roles']);
     }
 }

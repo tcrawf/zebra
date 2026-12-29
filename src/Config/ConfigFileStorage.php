@@ -69,9 +69,7 @@ final class ConfigFileStorage extends AbstractFileStorage implements ConfigFileS
      */
     public function set(string $key, mixed $value): void
     {
-        $config = $this->read();
-
-        if (str_contains($key, '.')) {
+        $this->modify(static function (array $config) use ($key, $value): array {
             // Support dot notation for nested keys
             $keys = explode('.', $key);
             $lastKey = array_pop($keys);
@@ -85,11 +83,9 @@ final class ConfigFileStorage extends AbstractFileStorage implements ConfigFileS
             }
 
             $target[$lastKey] = $value;
-        } else {
-            $config[$key] = $value;
-        }
 
-        $this->write($config);
+            return $config;
+        });
     }
 
     /**
@@ -100,9 +96,7 @@ final class ConfigFileStorage extends AbstractFileStorage implements ConfigFileS
      */
     public function delete(string $key): void
     {
-        $config = $this->read();
-
-        if (str_contains($key, '.')) {
+        $this->modify(static function (array $config) use ($key): array {
             // Support dot notation for nested keys
             $keys = explode('.', $key);
             $lastKey = array_pop($keys);
@@ -111,36 +105,19 @@ final class ConfigFileStorage extends AbstractFileStorage implements ConfigFileS
             foreach ($keys as $k) {
                 if (!isset($target[$k]) || !is_array($target[$k])) {
                     // Key path doesn't exist, nothing to delete
-                    return;
+                    return $config;
                 }
                 $target = &$target[$k];
             }
 
-            if (isset($target[$lastKey])) {
-                unset($target[$lastKey]);
-            }
-        } else {
-            if (isset($config[$key])) {
-                unset($config[$key]);
-            }
-        }
+            unset($target[$lastKey]);
 
-        $this->write($config);
+            return $config;
+        });
     }
 
-    /**
-     * Write configuration data to the config file.
-     * Overrides parent to use JSON_UNESCAPED_SLASHES flag for cleaner JSON output.
-     *
-     * @param array<string, mixed> $config
-     * @return void
-     */
-    public function write(array $config): void
+    protected function getJsonFlags(): int
     {
-        $directory = dirname($this->filePath);
-        if (!is_dir($directory) && !mkdir($directory, 0755, true) && !is_dir($directory)) {
-            throw new \RuntimeException(sprintf('Directory "%s" was not created', $directory));
-        }
-        file_put_contents($this->filePath, json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        return JSON_UNESCAPED_SLASHES;
     }
 }

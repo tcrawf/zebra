@@ -12,6 +12,8 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Tcrawf\Zebra\Command\PlainText;
+use Tcrawf\Zebra\Command\Trait\DateRangeParserTrait;
 use Tcrawf\Zebra\Task\TaskInterface;
 use Tcrawf\Zebra\Task\TaskRepositoryInterface;
 use Tcrawf\Zebra\Task\TaskStatus;
@@ -19,6 +21,8 @@ use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 
 class ListCommand extends Command
 {
+    use DateRangeParserTrait;
+
     public function __construct(
         private readonly TaskRepositoryInterface $taskRepository,
         private readonly TimezoneFormatter $timezoneFormatter
@@ -48,13 +52,13 @@ class ListCommand extends Command
                 'due-before',
                 null,
                 InputOption::VALUE_REQUIRED,
-                'Filter by due date before (ISO 8601 format)'
+                'Filter by latest due date (ISO 8601 format, a date without time includes the whole day)'
             )
             ->addOption(
                 'due-after',
                 null,
                 InputOption::VALUE_REQUIRED,
-                'Filter by due date after (ISO 8601 format)'
+                'Filter by earliest due date (ISO 8601 format)'
             );
     }
 
@@ -69,7 +73,9 @@ class ListCommand extends Command
             try {
                 $status = TaskStatus::from($statusStr);
             } catch (\ValueError $e) {
-                $io->error("Invalid status '{$statusStr}'. Valid values: open, in-progress, complete");
+                $io->error(PlainText::removeControlSequences(
+                    "Invalid status '{$statusStr}'. Valid values: open, in-progress, complete"
+                ));
                 return Command::FAILURE;
             }
         }
@@ -79,6 +85,13 @@ class ListCommand extends Command
 
         $dueBefore = $input->getOption('due-before');
         $dueAfter = $input->getOption('due-after');
+        try {
+            $dueBefore = $dueBefore !== null ? $this->parseEndDate($dueBefore) : null;
+            $dueAfter = $dueAfter !== null ? Carbon::parse($dueAfter) : null;
+        } catch (\Exception) {
+            $io->error('Invalid date in --due-before or --due-after. Use ISO 8601 format, e.g. 2026-12-31 09:00.');
+            return Command::FAILURE;
+        }
 
         // Filter tasks
         $tasks = $this->taskRepository->filter(
@@ -130,7 +143,8 @@ class ListCommand extends Command
         // Format and display tasks as table
         $tableLines = $this->formatTasksAsTable($tasks);
         foreach ($tableLines as $line) {
-            $io->writeln($line);
+            // The table is formatted already
+            $io->writeln($line, OutputInterface::OUTPUT_RAW);
         }
 
         return Command::SUCCESS;
@@ -151,7 +165,7 @@ class ListCommand extends Command
         $rows = [];
         foreach ($tasks as $task) {
             $statusDisplay = strtoupper($task->status->value);
-            $summary = $task->summary;
+            $summary = PlainText::removeControlSequences($task->summary);
 
             // Format due date
             $dueDisplay = '-';
@@ -167,10 +181,10 @@ class ListCommand extends Command
             }
 
             // Format activity
-            $activityDisplay = $task->activity !== null ? $task->activity->name : '-';
+            $activityDisplay = $task->activity !== null ? PlainText::format($task->activity->name) : '-';
 
             // Format issue tags
-            $issueTagsDisplay = !empty($task->issueTags) ? implode(', ', $task->issueTags) : '-';
+            $issueTagsDisplay = !empty($task->issueTags) ? PlainText::format(implode(', ', $task->issueTags)) : '-';
 
             $rows[] = [
                 'uuid' => $task->uuid,
@@ -216,7 +230,7 @@ class ListCommand extends Command
                     $table->addRow([
                         $row['uuid'],
                         $row['status'],
-                        $summaryLine,
+                        PlainText::format($summaryLine),
                         $row['due'],
                         $row['activity'],
                         $row['issueTags'],
@@ -226,7 +240,7 @@ class ListCommand extends Command
                     $table->addRow([
                         '',
                         '',
-                        $summaryLine,
+                        PlainText::format($summaryLine),
                         '',
                         '',
                         '',

@@ -29,45 +29,35 @@ trait DateRangeParserTrait
         // Use hasOption to check if option exists before calling getOption
         if ($input->hasOption('year') && $input->getOption('year')) {
             $from = $now->copy()->startOfYear();
-            $to = $this->getYearEndDate($now);
+            $to = $now->copy()->endOfYear();
         } elseif ($input->hasOption('month') && $input->getOption('month')) {
             $from = $now->copy()->startOfMonth();
-            $to = $this->getMonthEndDate($now);
+            $to = $now->copy()->endOfMonth();
         } elseif ($input->hasOption('week') && $input->getOption('week')) {
             $from = $now->copy()->startOfWeek();
-            $to = $this->getWeekEndDate($now);
+            $to = $now->copy()->endOfWeek();
         } elseif ($input->hasOption('yesterday') && $input->getOption('yesterday')) {
             $yesterday = $now->copy()->subDay();
             $from = $yesterday->copy()->startOfDay();
             $to = $yesterday->copy()->endOfDay();
         } elseif ($input->hasOption('day') && $input->getOption('day')) {
             $from = $now->copy()->startOfDay();
-            $to = $this->getDayEndDate($now);
+            $to = $now->copy()->endOfDay();
         } else {
             // Use --from and --to options
             $fromStr = $input->getOption('from');
             $toStr = $input->getOption('to');
 
             if ($fromStr !== null) {
-                // Parse in local timezone, then convert to UTC
                 $from = Carbon::parse($fromStr);
-                if ($this->shouldParseDatesInUtc()) {
-                    $from = $from->utc();
-                }
             } else {
-                // Calculate default from date
-                $from = $this->getDefaultFromDate($now);
+                $from = $now->copy()->subDays(7)->startOfDay();
             }
 
             if ($toStr !== null) {
-                // Parse in local timezone, then convert to UTC
-                $to = Carbon::parse($toStr);
-                if ($this->shouldParseDatesInUtc()) {
-                    $to = $to->utc();
-                }
+                $to = $this->parseEndDate($toStr);
             } else {
-                // Calculate default to date
-                $to = $this->getDefaultToDate($now);
+                $to = $now->copy()->endOfDay();
             }
         }
 
@@ -76,88 +66,20 @@ trait DateRangeParserTrait
     }
 
     /**
-     * Get end date for year shortcut.
-     * Override to customize behavior (e.g., LogCommand uses addYear()->startOfYear()).
+     * Parse the --to option. A date without a time includes the whole day.
      *
-     * @param Carbon $now
+     * @param string $value
      * @return Carbon
      */
-    protected function getYearEndDate(Carbon $now): Carbon
+    private function parseEndDate(string $value): Carbon
     {
-        return $now->copy()->endOfYear();
-    }
+        $date = Carbon::parse($value);
+        $parts = date_parse($value);
 
-    /**
-     * Get end date for month shortcut.
-     * Override to customize behavior (e.g., LogCommand uses addMonth()->startOfMonth()).
-     *
-     * @param Carbon $now
-     * @return Carbon
-     */
-    protected function getMonthEndDate(Carbon $now): Carbon
-    {
-        return $now->copy()->endOfMonth();
-    }
+        $isDayName = in_array(strtolower(trim($value)), ['today', 'yesterday', 'tomorrow'], true)
+            || isset($parts['relative']['weekday']);
+        $isDateWithoutTime = $parts['hour'] === false && $parts['day'] !== false;
 
-    /**
-     * Get end date for week shortcut.
-     * Override to customize behavior (e.g., LogCommand uses addWeek()->startOfWeek()).
-     *
-     * @param Carbon $now
-     * @return Carbon
-     */
-    protected function getWeekEndDate(Carbon $now): Carbon
-    {
-        return $now->copy()->endOfWeek();
-    }
-
-    /**
-     * Get end date for day shortcut.
-     * Override to customize behavior (e.g., LogCommand uses addDay()->startOfDay()).
-     *
-     * @param Carbon $now
-     * @return Carbon
-     */
-    protected function getDayEndDate(Carbon $now): Carbon
-    {
-        return $now->copy()->endOfDay();
-    }
-
-    /**
-     * Get default from date when --from is not provided.
-     * Override to customize behavior.
-     *
-     * @param Carbon $now
-     * @return Carbon
-     */
-    protected function getDefaultFromDate(Carbon $now): Carbon
-    {
-        // Default: 7 days ago, start of day
-        return $now->copy()->subDays(7)->startOfDay();
-    }
-
-    /**
-     * Get default to date when --to is not provided.
-     * Override to customize behavior.
-     *
-     * @param Carbon $now
-     * @return Carbon
-     */
-    protected function getDefaultToDate(Carbon $now): Carbon
-    {
-        // Default: end of day (or tomorrow start of day for LogCommand)
-        return $now->copy()->endOfDay();
-    }
-
-    /**
-     * Whether to parse date strings in UTC immediately.
-     * LogCommand parses dates in local timezone then converts to UTC.
-     * Other commands parse dates directly.
-     *
-     * @return bool
-     */
-    protected function shouldParseDatesInUtc(): bool
-    {
-        return false;
+        return $isDayName || $isDateWithoutTime ? $date->endOfDay() : $date;
     }
 }

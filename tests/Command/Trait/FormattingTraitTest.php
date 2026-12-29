@@ -30,34 +30,18 @@ class FormattingTraitTest extends TestCase
         $this->assertEquals('2m', $result);
     }
 
+    public function testDurationIsRoundedToTheNearestMinute(): void
+    {
+        $this->assertSame('2h 0m', $this->callPrivateMethod('formatDurationWithoutSeconds', [7199]));
+        $this->assertSame('6h 0m', $this->callPrivateMethod('formatDurationWithoutSeconds', [3 * 7199]));
+        $this->assertSame('1m', $this->callPrivateMethod('formatDurationWithoutSeconds', [30]));
+        $this->assertSame('0m', $this->callPrivateMethod('formatDurationWithoutSeconds', [29]));
+    }
+
     public function testFormatDurationWithoutSecondsWithZero(): void
     {
         $result = $this->callPrivateMethod('formatDurationWithoutSeconds', [0]);
         $this->assertEquals('0m', $result);
-    }
-
-    public function testEscapeCsvWithComma(): void
-    {
-        $result = $this->callPrivateMethod('escapeCsv', ['Test, value']);
-        $this->assertEquals('"Test, value"', $result);
-    }
-
-    public function testEscapeCsvWithQuote(): void
-    {
-        $result = $this->callPrivateMethod('escapeCsv', ['Test "value"']);
-        $this->assertEquals('"Test ""value"""', $result);
-    }
-
-    public function testEscapeCsvWithNewline(): void
-    {
-        $result = $this->callPrivateMethod('escapeCsv', ["Test\nvalue"]);
-        $this->assertEquals("\"Test\nvalue\"", $result);
-    }
-
-    public function testEscapeCsvWithoutSpecialChars(): void
-    {
-        $result = $this->callPrivateMethod('escapeCsv', ['Test value']);
-        $this->assertEquals('Test value', $result);
     }
 
     public function testAbbreviateProjectName(): void

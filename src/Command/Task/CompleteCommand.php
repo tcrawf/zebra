@@ -14,15 +14,20 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Autocompletion\TaskAutocompletion;
+use Tcrawf\Zebra\Command\PlainText;
 use Tcrawf\Zebra\Task\TaskFactory;
 use Tcrawf\Zebra\Task\TaskRepositoryInterface;
 use Tcrawf\Zebra\Task\TaskStatus;
+use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 
 class CompleteCommand extends Command
 {
+    use TaskOutputTrait;
+
     public function __construct(
         private readonly TaskRepositoryInterface $taskRepository,
-        private readonly TaskAutocompletion $autocompletion
+        private readonly TaskAutocompletion $autocompletion,
+        private readonly TimezoneFormatter $timezoneFormatter = new TimezoneFormatter()
     ) {
         parent::__construct();
     }
@@ -39,7 +44,7 @@ class CompleteCommand extends Command
             )
             ->addOption(
                 'note',
-                'n',
+                null,
                 InputOption::VALUE_REQUIRED,
                 'Completion note'
             )
@@ -60,7 +65,7 @@ class CompleteCommand extends Command
         // Get existing task
         $task = $this->taskRepository->get($uuid);
         if ($task === null) {
-            $io->error("Task with UUID '{$uuid}' not found");
+            $io->error(PlainText::removeControlSequences("Task with UUID '{$uuid}' not found"));
             return Command::FAILURE;
         }
 
@@ -77,7 +82,9 @@ class CompleteCommand extends Command
             try {
                 $completedAt = Carbon::parse($atStr);
             } catch (\Exception $e) {
-                $io->error("Invalid completion time format: {$atStr}. Use ISO 8601 format.");
+                $io->error(
+                    PlainText::removeControlSequences("Invalid completion time format: {$atStr}. Use ISO 8601 format.")
+                );
                 return Command::FAILURE;
             }
         }
@@ -102,16 +109,11 @@ class CompleteCommand extends Command
             $this->taskRepository->update($completedTask);
 
             $io->success('Task completed successfully');
-            $io->writeln(sprintf('UUID: %s', $completedTask->uuid));
-            $io->writeln(sprintf('Summary: %s', $completedTask->summary));
-            $io->writeln(sprintf('Completed at: %s', $completedTask->completedAt->toDateTimeString()));
-            if ($completedTask->completionNote !== '') {
-                $io->writeln(sprintf('Completion note: %s', $completedTask->completionNote));
-            }
+            $this->writeTask($io, $completedTask);
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }

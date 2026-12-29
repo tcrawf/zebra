@@ -354,7 +354,7 @@ class TimesheetApiServiceTest extends TestCase
         $this->httpClient
             ->expects($this->once())
             ->method('request')
-            ->with('GET', '/api/v2/timesheets', ['query' => []])
+            ->with('GET', '/api/v2/timesheets', ['query' => ''])
             ->willReturn($response);
 
         $result = $this->service->fetchAll();
@@ -370,7 +370,7 @@ class TimesheetApiServiceTest extends TestCase
         $filters = [
             'start_date' => '2024-01-15',
             'end_date' => '2024-01-20',
-            'users' => [486],
+            'users' => [486, 487],
         ];
 
         $responseData = [
@@ -387,11 +387,9 @@ class TimesheetApiServiceTest extends TestCase
             ->with(
                 'GET',
                 '/api/v2/timesheets',
-                $this->callback(function ($options) use ($filters) {
-                    $query = $options['query'];
-                    return isset($query['start_date'])
-                        && isset($query['end_date'])
-                        && isset($query['users[]']);
+                $this->callback(function ($options) {
+                    return $options['query'] === 'start_date=2024-01-15&end_date=2024-01-20&users%5B%5D=486'
+                        . '&users%5B%5D=487';
                 })
             )
             ->willReturn($response);
@@ -427,7 +425,7 @@ class TimesheetApiServiceTest extends TestCase
         $this->httpClient
             ->expects($this->once())
             ->method('request')
-            ->with('GET', '/api/v2/timesheets', ['query' => []])
+            ->with('GET', '/api/v2/timesheets', ['query' => ''])
             ->willReturn($response);
 
         $this->expectException(ZebraApiException::class);
@@ -517,5 +515,23 @@ class TimesheetApiServiceTest extends TestCase
         $this->expectExceptionMessage('API request was not successful');
 
         $this->service->fetchAll();
+    }
+
+    public function testTextsThatMakeTheUrlTooLongAreRefused(): void
+    {
+        $this->httpClient->expects($this->never())->method('request');
+        // Each umlaut needs six characters in the URL
+        $data = ['time' => 1.0, 'description' => str_repeat("\u{e4}", 1400)];
+
+        foreach (['PUT', 'POST'] as $method) {
+            try {
+                $method === 'PUT'
+                    ? $this->service->update(555, $data)
+                    : $this->service->create($data + ['project_id' => 1, 'activity_id' => 2, 'date' => '2024-01-15']);
+                $this->fail("{$method} was sent");
+            } catch (InvalidArgumentException $e) {
+                $this->assertStringContainsString('too long for Zebra', $e->getMessage());
+            }
+        }
     }
 }

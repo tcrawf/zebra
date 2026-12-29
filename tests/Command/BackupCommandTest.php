@@ -6,6 +6,7 @@ namespace Tcrawf\Zebra\Tests\Command;
 
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Application;
+use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Tester\CommandTester;
 use Tcrawf\Zebra\Command\BackupCommand;
 
@@ -73,7 +74,7 @@ class BackupCommandTest extends TestCase
 
         // Create .zebra directory and frames.json
         mkdir($zebraDir, 0755, true);
-        file_put_contents($framesPath, json_encode(['test' => 'data']));
+        file_put_contents($framesPath, json_encode(['abcdef12' => ['uuid' => 'abcdef12']]));
 
         // Execute backup command
         $this->commandTester->execute([]);
@@ -128,7 +129,7 @@ class BackupCommandTest extends TestCase
 
         // Create .zebra directory and frames.json
         mkdir($zebraDir, 0755, true);
-        file_put_contents($framesPath, json_encode(['test' => 'data']));
+        file_put_contents($framesPath, json_encode(['abcdef12' => ['uuid' => 'abcdef12']]));
 
         // Execute backup command
         $this->commandTester->execute([]);
@@ -167,7 +168,7 @@ class BackupCommandTest extends TestCase
         // Should succeed but warn
         $this->assertEquals(0, $this->commandTester->getStatusCode());
         $output = $this->commandTester->getDisplay();
-        $this->assertStringContainsString('No frames, timesheets, or local projects files found', $output);
+        $this->assertStringContainsString('No data files found', $output);
     }
 
     public function testBackupHandlesExistingBackupsDirectory(): void
@@ -182,7 +183,7 @@ class BackupCommandTest extends TestCase
         // Create .zebra directory, backups directory, and frames.json
         mkdir($zebraDir, 0755, true);
         mkdir($backupsDir, 0755, true);
-        file_put_contents($framesPath, json_encode(['test' => 'data']));
+        file_put_contents($framesPath, json_encode(['abcdef12' => ['uuid' => 'abcdef12']]));
 
         // Execute backup command
         $this->commandTester->execute([]);
@@ -206,7 +207,7 @@ class BackupCommandTest extends TestCase
 
         // Create .zebra directory and frames.json
         mkdir($zebraDir, 0755, true);
-        file_put_contents($framesPath, json_encode(['test' => 'data']));
+        file_put_contents($framesPath, json_encode(['abcdef12' => ['uuid' => 'abcdef12']]));
 
         // Execute backup command twice (with small delay to ensure different timestamps)
         $this->commandTester->execute([]);
@@ -483,7 +484,7 @@ class BackupCommandTest extends TestCase
 
         // Create .zebra directory and frames.json
         mkdir($zebraDir, 0755, true);
-        file_put_contents($framesPath, json_encode(['test' => 'data']));
+        file_put_contents($framesPath, json_encode(['abcdef12' => ['uuid' => 'abcdef12']]));
 
         // Execute backup command
         $this->commandTester->execute([]);
@@ -494,6 +495,86 @@ class BackupCommandTest extends TestCase
         $markerContent = file_get_contents($markerPath);
         $today = (new \Carbon\Carbon('UTC'))->format('Y-m-d');
         $this->assertEquals($today, trim($markerContent));
+    }
+
+    public function testBacksUpAllDataFiles(): void
+    {
+        $this->writeData('.zebra/tasks.json', '{"abcdef12":{"summary":"Test"}}');
+        $this->writeData('.zebra/current_frame.json', '{"uuid":"abcdef12"}');
+        $this->writeData('.config/zebra/config.json', '{"user":{"id":1}}');
+
+        $this->commandTester->execute([]);
+
+        $this->assertSame(0, $this->commandTester->getStatusCode());
+        foreach (['tasks', 'current-frame', 'config'] as $type) {
+            $files = glob($this->tempDir . "/.zebra/backups/$type-*-UTC.json");
+            $this->assertCount(1, $files, $type);
+            $this->assertSame(0600, fileperms($files[0]) & 0777);
+        }
+        $this->assertSame(0700, fileperms($this->tempDir . '/.zebra/backups') & 0777);
+    }
+
+    public function testDoesNotBackUpEmptyCurrentFrame(): void
+    {
+        $this->writeData('.zebra/current_frame.json', '[]');
+
+        $this->commandTester->execute([]);
+
+        $this->assertStringContainsString('No data files found', $this->commandTester->getDisplay());
+    }
+
+    public function testFailsWhenAFileIsDamaged(): void
+    {
+        $this->writeData('.zebra/frames.json', '{"abcdef12": {"uuid"');
+        $this->writeData('.zebra/tasks.json', '{}');
+
+        $this->commandTester->execute([]);
+
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('Not everything was backed up', $this->commandTester->getDisplay());
+        $this->assertCount(1, glob($this->tempDir . '/.zebra/backups/*'));
+        $this->assertFalse($this->command->hasBackupForToday());
+    }
+
+    public function testDailyBackupIsNotDoneWhileAFileIsDamaged(): void
+    {
+        $this->writeData('.zebra/frames.json', '{"abcdef12": {"uuid"');
+        $this->writeData('.zebra/tasks.json', '{}');
+        $output = new BufferedOutput();
+
+        $this->assertFalse($this->command->executeSilently($output));
+        $this->assertSame(1, substr_count($output->fetch(), 'Warning'));
+        $this->assertFalse($this->command->hasBackupForToday());
+
+        // The other files must not be copied again before each command
+        $this->assertFalse($this->command->executeSilently($output));
+        $this->assertCount(1, glob($this->tempDir . '/.zebra/backups/*'));
+
+        $this->writeData('.zebra/frames.json', '{}');
+        $this->assertTrue($this->command->executeSilently($output));
+        $this->assertCount(2, glob($this->tempDir . '/.zebra/backups/*'));
+        $this->assertTrue($this->command->hasBackupForToday());
+    }
+
+    public function testDailyBackupWarnsWhenItCannotWrite(): void
+    {
+        $this->writeData('.zebra/frames.json', '{}');
+        // A file in the place of the directory fails for every user, also for root
+        $this->writeData('.zebra/backups', '');
+        $output = new BufferedOutput();
+
+        $this->assertFalse($this->command->executeSilently($output));
+        $this->assertStringContainsString('The daily backup is incomplete', $output->fetch());
+    }
+
+    private function writeData(string $path, string $content): void
+    {
+        putenv('HOME=' . $this->tempDir);
+        $path = $this->tempDir . '/' . $path;
+        if (!is_dir(dirname($path))) {
+            mkdir(dirname($path), 0700, true);
+        }
+        file_put_contents($path, $content);
     }
 
     /**

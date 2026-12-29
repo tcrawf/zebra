@@ -6,28 +6,38 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: '8.4'
           extensions: pcov
           coverage: pcov
 
-      - name: Cache Composer dependencies
-        uses: actions/cache@v4
+      - name: Find Composer's download cache
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      # Only the downloads: a cached vendor directory could contain packages that are not in the lock file
+      - name: Cache Composer downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: vendor
-          key: ${{ runner.os }}-php-${{ hashFiles('**/composer.lock') }}
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-composer-${{ hashFiles('composer.lock') }}
           restore-keys: |
-            ${{ runner.os }}-php-
+            ${{ runner.os }}-composer-
 
       - name: Install dependencies
         run: composer install --prefer-dist --no-progress --no-interaction
@@ -47,3 +57,15 @@ jobs:
       - name: Run PHPUnit tests
         run: composer run test
 
+      - name: Build PHAR
+        run: composer run build
+
+      - name: Smoke test PHAR
+        env:
+          TZ: Europe/Zurich
+        run: |
+          export HOME="$(mktemp -d)"
+          php build/zebra list --version
+          php build/zebra status
+          php build/zebra config user.id 1
+          php build/zebra backup

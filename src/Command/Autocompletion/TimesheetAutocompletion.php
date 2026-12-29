@@ -7,6 +7,7 @@ namespace Tcrawf\Zebra\Command\Autocompletion;
 use Symfony\Component\Console\Completion\CompletionInput;
 use Symfony\Component\Console\Completion\CompletionSuggestions;
 use Symfony\Component\Console\Completion\Suggestion;
+use Tcrawf\Zebra\Command\PlainText;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 
 class TimesheetAutocompletion
@@ -64,7 +65,7 @@ class TimesheetAutocompletion
                 // Use Suggestion object with description
                 // Note: Bash completion may only show the value, but other shells (zsh, fish) will show descriptions
                 $suggestions->suggestValue(
-                    new Suggestion($timesheet->uuid, $descriptionText)
+                    new Suggestion($timesheet->uuid, PlainText::format(str_replace("\n", ' ', $descriptionText)))
                 );
             }
         }

@@ -104,6 +104,11 @@ class TimesheetDateHelper
      */
     public static function parseDateString(string $dateStr): CarbonInterface
     {
+        // PHP moves impossible dates such as 2025-02-30 to another day and only reports a warning
+        if (in_array('The parsed date was invalid', date_parse($dateStr)['warnings'], true)) {
+            throw new \InvalidArgumentException("The date {$dateStr} does not exist.");
+        }
+
         // Check if it's a date-only string (Y-m-d format) - parse as Europe/Zurich calendar date
         if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateStr)) {
             try {

@@ -8,6 +8,8 @@ use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use InvalidArgumentException;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
+use Tcrawf\Zebra\Uuid\Uuid;
+use Tcrawf\Zebra\Uuid\UuidInterface;
 
 /**
  * Repository for storing and retrieving tasks.
@@ -37,12 +39,17 @@ class TaskRepository implements TaskRepositoryInterface
      */
     public function save(TaskInterface $task): void
     {
-        $tasks = $this->loadFromStorage();
+        $this->modifyStorage(static function (array $tasks) use ($task): array {
+            // Store task by UUID (will overwrite if UUID already exists)
+            $tasks[$task->uuid] = $task->toArray();
 
-        // Store task by UUID (will overwrite if UUID already exists)
-        $tasks[$task->uuid] = $task->toArray();
+            return $tasks;
+        });
+    }
 
-        $this->saveToStorage($tasks);
+    public function allocateUnusedUuid(): UuidInterface
+    {
+        return Uuid::unused(array_keys($this->loadFromStorage()));
     }
 
     /**
@@ -96,19 +103,17 @@ class TaskRepository implements TaskRepositoryInterface
      */
     public function update(TaskInterface $task): void
     {
-        $tasks = $this->loadFromStorage();
+        $this->modifyStorage(static function (array $tasks) use ($task): array {
+            if (!isset($tasks[$task->uuid])) {
+                throw new InvalidArgumentException(
+                    "Cannot update task: task with UUID '{$task->uuid}' does not exist."
+                );
+            }
 
-        // Check if task exists
-        if (!isset($tasks[$task->uuid])) {
-            throw new InvalidArgumentException(
-                "Cannot update task: task with UUID '{$task->uuid}' does not exist."
-            );
-        }
+            $tasks[$task->uuid] = $task->toArray();
 
-        // Update the task
-        $tasks[$task->uuid] = $task->toArray();
-
-        $this->saveToStorage($tasks);
+            return $tasks;
+        });
     }
 
     /**
@@ -119,19 +124,17 @@ class TaskRepository implements TaskRepositoryInterface
      */
     public function remove(string $uuid): void
     {
-        $tasks = $this->loadFromStorage();
+        $this->modifyStorage(static function (array $tasks) use ($uuid): array {
+            if (!isset($tasks[$uuid])) {
+                throw new InvalidArgumentException(
+                    "Cannot remove task: task with UUID '{$uuid}' does not exist."
+                );
+            }
 
-        // Check if task exists
-        if (!isset($tasks[$uuid])) {
-            throw new InvalidArgumentException(
-                "Cannot remove task: task with UUID '{$uuid}' does not exist."
-            );
-        }
+            unset($tasks[$uuid]);
 
-        // Remove the task
-        unset($tasks[$uuid]);
-
-        $this->saveToStorage($tasks);
+            return $tasks;
+        });
     }
 
     /**
@@ -254,14 +257,13 @@ class TaskRepository implements TaskRepositoryInterface
     }
 
     /**
-     * Save tasks to storage file.
+     * Change the tasks in the storage file while no other process can change them.
      *
-     * @param array<string, array<string, mixed>> $tasks
+     * @param callable(array<string, array<string, mixed>>): array<string, array<string, mixed>> $change
      * @return void
      */
-    private function saveToStorage(array $tasks): void
+    private function modifyStorage(callable $change): void
     {
-        $storage = $this->storageFactory->create($this->storageFilename);
-        $storage->write($tasks);
+        $this->storageFactory->create($this->storageFilename)->modify($change);
     }
 }

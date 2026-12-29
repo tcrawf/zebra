@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Activity;
 
+use InvalidArgumentException;
+use Tcrawf\Zebra\Client\ZebraApiException;
 use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Uuid\UuidInterface;
@@ -127,6 +129,8 @@ class ActivityRepository implements ActivityRepositoryInterface
         EntityKeyInterface $projectEntityKey,
         ?string $alias = null
     ): ActivityInterface {
+        $this->assertAliasIsAvailable($alias);
+
         return $this->localRepository->create($name, $description, $projectEntityKey, $alias);
     }
 
@@ -137,7 +141,7 @@ class ActivityRepository implements ActivityRepositoryInterface
      * @param UuidInterface|string $uuid The activity UUID
      * @param string|null $name Optional new name
      * @param string|null $description Optional new description
-     * @param string|null $alias Optional new alias
+     * @param string|null $alias Optional new alias, an empty string removes the alias
      * @return ActivityInterface The updated activity
      */
     public function update(
@@ -146,6 +150,8 @@ class ActivityRepository implements ActivityRepositoryInterface
         ?string $description = null,
         ?string $alias = null
     ): ActivityInterface {
+        $this->assertAliasIsAvailable($alias, $uuid instanceof UuidInterface ? $uuid->getHex() : $uuid);
+
         return $this->localRepository->update($uuid, $name, $description, $alias);
     }
 
@@ -194,5 +200,68 @@ class ActivityRepository implements ActivityRepositoryInterface
     public function forceDelete(UuidInterface|string $uuid, callable $deleteFrameCallback): void
     {
         $this->localRepository->forceDelete($uuid, $deleteFrameCallback);
+    }
+
+    /**
+     * Refuse an alias that would hide another activity, because time would then be tracked on the wrong one.
+     *
+     * @param string|null $alias
+     * @param string|null $activityUuid The activity that gets the alias, if it already exists
+     * @return void
+     * @throws InvalidArgumentException If the alias cannot be used
+     */
+    private function assertAliasIsAvailable(?string $alias, ?string $activityUuid = null): void
+    {
+        $alias = trim($alias ?? '');
+        if ($alias === '') {
+            return;
+        }
+
+        $localActivities = $this->localRepository->all(false);
+        $isUnchanged = array_any(
+            $localActivities,
+            static fn(ActivityInterface $activity) => $activity->entityKey->toString() === $activityUuid
+                && $activity->alias === $alias
+        );
+        if ($isUnchanged) {
+            return;
+        }
+
+        if (ctype_digit($alias)) {
+            throw new InvalidArgumentException(
+                "The alias '{$alias}' cannot be used: a number is reserved for the ID of a Zebra activity."
+            );
+        }
+
+        foreach ($localActivities as $activity) {
+            $uuids = [$activity->entityKey->toString(), $activity->projectEntityKey->toString()];
+            if (in_array(strtolower($alias), $uuids, true)) {
+                throw new InvalidArgumentException(
+                    "The alias '{$alias}' cannot be used: it is the UUID of an existing activity or project."
+                );
+            }
+        }
+
+        try {
+            $zebraActivities = $this->zebraRepository->all();
+        } catch (ZebraApiException) {
+            // Local activities must stay usable without a connection to Zebra
+            $zebraActivities = [];
+        }
+
+        $owner = array_find(
+            array_merge($localActivities, $zebraActivities),
+            static fn(ActivityInterface $activity) => $activity->alias !== null
+                && mb_strtolower($activity->alias) === mb_strtolower($alias)
+                && $activity->entityKey->toString() !== $activityUuid
+        );
+        if ($owner !== null) {
+            throw new InvalidArgumentException(sprintf(
+                "The alias '%s' is already used by the activity '%s' (%s). Choose another alias.",
+                $alias,
+                $owner->name,
+                $owner->entityKey->toString()
+            ));
+        }
     }
 }

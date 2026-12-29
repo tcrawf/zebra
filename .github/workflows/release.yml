@@ -1,0 +1,86 @@
+name: Release
+
+# Builds the PHAR for a version tag and attaches it to the GitHub release.
+# "zebra self-update" downloads the asset "zebra.phar" from the latest release.
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: '8.4'
+          extensions: pcov
+          coverage: pcov
+
+      - name: Check that the tag matches the application version
+        run: |
+          version=$(php -r 'require "src/Version.php"; echo Tcrawf\Zebra\Version::VERSION;')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match src/Version.php ($version)"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Run Composer audit
+        run: composer audit
+
+      - name: Run PHPStan
+        run: composer run phpstan
+
+      - name: Run PHPUnit tests
+        run: composer run test
+
+      - name: Build PHAR
+        run: |
+          composer run build
+          php build/zebra list --version
+          mv build/zebra zebra.phar
+
+      - name: Upload PHAR
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phar
+          path: zebra.phar
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    # Only this job may write, and it runs no project or dependency code
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download PHAR
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: phar
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" zebra.phar
+          else
+            prerelease=()
+            case "$GITHUB_REF_NAME" in *-*) prerelease=(--prerelease) ;; esac
+            gh release create "$GITHUB_REF_NAME" zebra.phar --verify-tag --generate-notes "${prerelease[@]}"
+          fi

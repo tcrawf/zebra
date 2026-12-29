@@ -14,7 +14,6 @@ use Tcrawf\Zebra\Command\TimesheetFromFramesCommand;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\Frame\Frame;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
-use Tcrawf\Zebra\Report\ReportServiceInterface;
 use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetFactory;
@@ -23,7 +22,6 @@ use Tcrawf\Zebra\Uuid\Uuid;
 class TimesheetFromFramesCommandTest extends TestCase
 {
     private FrameRepositoryInterface&MockObject $frameRepository;
-    private ReportServiceInterface&MockObject $reportService;
     private LocalTimesheetRepositoryInterface&MockObject $timesheetRepository;
     private TimesheetFromFramesCommand $command;
     private CommandTester $commandTester;
@@ -33,13 +31,12 @@ class TimesheetFromFramesCommandTest extends TestCase
 
     protected function setUp(): void
     {
+        Carbon::setTestNow('2025-03-12 15:00:00');
         $this->frameRepository = $this->createMock(FrameRepositoryInterface::class);
-        $this->reportService = $this->createMock(ReportServiceInterface::class);
         $this->timesheetRepository = $this->createMock(LocalTimesheetRepositoryInterface::class);
 
         $this->command = new TimesheetFromFramesCommand(
             $this->frameRepository,
-            $this->reportService,
             $this->timesheetRepository
         );
 
@@ -62,6 +59,11 @@ class TimesheetFromFramesCommandTest extends TestCase
             'activity-456'
         );
         $this->role = new Role(1, null, 'Developer', 'Developer', 'employee', 'active');
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
     }
 
     public function testDuplicateDetectionByFrameUuidsOnly(): void
@@ -118,37 +120,10 @@ class TimesheetFromFramesCommandTest extends TestCase
             )
             ->willReturn([$frame1, $frame2]);
 
-        // Mock report service
-        $this->reportService
-            ->expects($this->once())
-            ->method('generateReportByIssueKey')
-            ->willReturn([
-                'time' => 7200, // 2 hours
-                'timespan' => [
-                    'from' => $date->copy()->startOfDay(),
-                    'to' => $date->copy()->endOfDay(),
-                ],
-                'issueKeys' => [
-                    [
-                        'issueKeys' => ['PROJ-123'],
-                        'time' => 7200,
-                        'activity' => [
-                            'entityKey' => [
-                                'source' => 'zebra',
-                                'id' => 123,
-                            ],
-                            'name' => 'Test Activity 1',
-                        ],
-                    ],
-                ],
-                'frames' => [$frame1, $frame2],
-            ]);
-
         // Mock timesheet repository to return existing timesheet
         $this->timesheetRepository
             ->expects($this->once())
-            ->method('getByDateRange')
-            ->with($date, $date)
+            ->method('getByFrameUuids')
             ->willReturn([$existingTimesheet]);
 
         // Should update existing timesheet with merged frame UUIDs (preserving time)
@@ -229,37 +204,10 @@ class TimesheetFromFramesCommandTest extends TestCase
             )
             ->willReturn([$frame1, $frame2]);
 
-        // Mock report service
-        $this->reportService
-            ->expects($this->once())
-            ->method('generateReportByIssueKey')
-            ->willReturn([
-                'time' => 7200, // 2 hours
-                'timespan' => [
-                    'from' => $date->copy()->startOfDay(),
-                    'to' => $date->copy()->endOfDay(),
-                ],
-                'issueKeys' => [
-                    [
-                        'issueKeys' => ['PROJ-123'],
-                        'time' => 7200,
-                        'activity' => [
-                            'entityKey' => [
-                                'source' => 'zebra',
-                                'id' => 123,
-                            ],
-                            'name' => 'Test Activity 1',
-                        ],
-                    ],
-                ],
-                'frames' => [$frame1, $frame2],
-            ]);
-
         // Mock timesheet repository to return existing timesheet
         $this->timesheetRepository
             ->expects($this->once())
-            ->method('getByDateRange')
-            ->with($date, $date)
+            ->method('getByFrameUuids')
             ->willReturn([$existingTimesheet]);
 
         // Should save new timesheet because frame UUIDs don't overlap
@@ -322,37 +270,10 @@ class TimesheetFromFramesCommandTest extends TestCase
             )
             ->willReturn([$frame1]);
 
-        // Mock report service
-        $this->reportService
-            ->expects($this->once())
-            ->method('generateReportByIssueKey')
-            ->willReturn([
-                'time' => 3600, // 1 hour
-                'timespan' => [
-                    'from' => $date->copy()->startOfDay(),
-                    'to' => $date->copy()->endOfDay(),
-                ],
-                'issueKeys' => [
-                    [
-                        'issueKeys' => ['PROJ-123'],
-                        'time' => 3600,
-                        'activity' => [
-                            'entityKey' => [
-                                'source' => 'zebra',
-                                'id' => 123,
-                            ],
-                            'name' => 'Test Activity 1',
-                        ],
-                    ],
-                ],
-                'frames' => [$frame1],
-            ]);
-
         // Mock timesheet repository to return existing timesheet
         $this->timesheetRepository
             ->expects($this->once())
-            ->method('getByDateRange')
-            ->with($date, $date)
+            ->method('getByFrameUuids')
             ->willReturn([$existingTimesheet]);
 
         // Should save new timesheet because no frame UUIDs overlap (existing has empty array)
@@ -425,37 +346,10 @@ class TimesheetFromFramesCommandTest extends TestCase
             )
             ->willReturn([$frame1, $frame2]);
 
-        // Mock report service
-        $this->reportService
-            ->expects($this->once())
-            ->method('generateReportByIssueKey')
-            ->willReturn([
-                'time' => 7200, // 2 hours
-                'timespan' => [
-                    'from' => $date->copy()->startOfDay(),
-                    'to' => $date->copy()->endOfDay(),
-                ],
-                'issueKeys' => [
-                    [
-                        'issueKeys' => ['PROJ-123'],
-                        'time' => 7200,
-                        'activity' => [
-                            'entityKey' => [
-                                'source' => 'zebra',
-                                'id' => 123,
-                            ],
-                            'name' => 'Test Activity 1',
-                        ],
-                    ],
-                ],
-                'frames' => [$frame1, $frame2],
-            ]);
-
         // Mock timesheet repository to return existing timesheet
         $this->timesheetRepository
             ->expects($this->once())
-            ->method('getByDateRange')
-            ->with($date, $date)
+            ->method('getByFrameUuids')
             ->willReturn([$existingTimesheet]);
 
         // Should update existing timesheet with merged frame UUIDs (preserving time)
@@ -535,37 +429,10 @@ class TimesheetFromFramesCommandTest extends TestCase
             )
             ->willReturn([$frame1, $frame2]);
 
-        // Mock report service
-        $this->reportService
-            ->expects($this->once())
-            ->method('generateReportByIssueKey')
-            ->willReturn([
-                'time' => 7200, // 2 hours
-                'timespan' => [
-                    'from' => $date->copy()->startOfDay(),
-                    'to' => $date->copy()->endOfDay(),
-                ],
-                'issueKeys' => [
-                    [
-                        'issueKeys' => ['PROJ-123'],
-                        'time' => 7200,
-                        'activity' => [
-                            'entityKey' => [
-                                'source' => 'zebra',
-                                'id' => 123,
-                            ],
-                            'name' => 'Test Activity 1',
-                        ],
-                    ],
-                ],
-                'frames' => [$frame1, $frame2],
-            ]);
-
         // Mock timesheet repository to return existing timesheet
         $this->timesheetRepository
             ->expects($this->once())
-            ->method('getByDateRange')
-            ->with($date, $date)
+            ->method('getByFrameUuids')
             ->willReturn([$existingTimesheet]);
 
         // Should NOT update because all frames already exist
@@ -616,37 +483,10 @@ class TimesheetFromFramesCommandTest extends TestCase
             )
             ->willReturn([$frame1]);
 
-        // Mock report service
-        $this->reportService
-            ->expects($this->once())
-            ->method('generateReportByIssueKey')
-            ->willReturn([
-                'time' => 3600, // 1 hour
-                'timespan' => [
-                    'from' => $yesterday->copy()->startOfDay(),
-                    'to' => $yesterday->copy()->endOfDay(),
-                ],
-                'issueKeys' => [
-                    [
-                        'issueKeys' => ['PROJ-123'],
-                        'time' => 3600,
-                        'activity' => [
-                            'entityKey' => [
-                                'source' => 'zebra',
-                                'id' => 123,
-                            ],
-                            'name' => 'Test Activity 1',
-                        ],
-                    ],
-                ],
-                'frames' => [$frame1],
-            ]);
-
         // Mock timesheet repository to return no existing timesheets
         $this->timesheetRepository
             ->expects($this->once())
-            ->method('getByDateRange')
-            ->with($yesterday, $yesterday)
+            ->method('getByFrameUuids')
             ->willReturn([]);
 
         // Should save new timesheet

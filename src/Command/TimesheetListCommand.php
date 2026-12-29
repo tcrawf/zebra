@@ -13,13 +13,17 @@ use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Trait\FormattingTrait;
+use Tcrawf\Zebra\Command\Trait\UnreadableFramesTrait;
 use Tcrawf\Zebra\EntityKey\EntitySource;
+use Tcrawf\Zebra\Frame\FrameDuration;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
+use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetDateHelper;
 
 class TimesheetListCommand extends Command
 {
+    use UnreadableFramesTrait;
     use FormattingTrait;
 
     public function __construct(
@@ -87,7 +91,7 @@ class TimesheetListCommand extends Command
                 $to = $date;
             }
         } catch (\InvalidArgumentException $e) {
-            $io->error($e->getMessage());
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
 
@@ -122,6 +126,7 @@ class TimesheetListCommand extends Command
             $dayEnd,
             true // include partial frames
         );
+        $this->warnAboutUnreadableFrames($this->frameRepository, $output);
 
         // Filter to only completed frames with Zebra activities
         $zebraFrames = array_filter(
@@ -133,7 +138,7 @@ class TimesheetListCommand extends Command
         // Calculate total frame duration in seconds (not rounded)
         $totalFrameSeconds = 0;
         foreach ($zebraFrames as $frame) {
-            $duration = $frame->getDuration();
+            $duration = FrameDuration::within($frame, $dayStart, $dayEnd);
             if ($duration !== null) {
                 $totalFrameSeconds += $duration;
             }
@@ -169,7 +174,8 @@ class TimesheetListCommand extends Command
 
         // Format and display
         $outputContent = $this->formatTimesheets($timesheets, $from, $to, $frames);
-        $io->writeln($outputContent);
+        // The table is formatted already, so user text in it must not be formatted again
+        $io->writeln($outputContent, OutputInterface::OUTPUT_RAW);
 
         // Display totals
         $io->writeln('');
@@ -213,7 +219,7 @@ class TimesheetListCommand extends Command
             $roleDisplay = $timesheet->individualAction
                 ? 'Individual'
                 : ($timesheet->role !== null ? $timesheet->role->name : 'N/A');
-            $description = $timesheet->description !== '' ? $timesheet->description : '';
+            $description = PlainText::removeControlSequences($timesheet->description);
             $uuidDisplay = $timesheet->uuid; // Show full UUID for editing
             $zebraIdDisplay = $timesheet->zebraId !== null ? (string) $timesheet->zebraId : '-';
 
@@ -221,7 +227,7 @@ class TimesheetListCommand extends Command
             $frameTimeFormatted = $this->calculateFrameTime($timesheet, $frames);
 
             // Extract issue keys from description (same pattern as frames)
-            $issueKeys = $this->extractIssueKeys($description);
+            $issueKeys = IssueKeyExtractor::extract($description);
             // Display issue keys one per line
             $issueKeyLines = empty($issueKeys) ? ['-'] : $issueKeys;
 
@@ -241,12 +247,12 @@ class TimesheetListCommand extends Command
                     $table->addRow([
                         $uuidDisplay,
                         $zebraIdDisplay,
-                        $activityDisplay,
-                        $roleDisplay,
+                        PlainText::format($activityDisplay),
+                        PlainText::format($roleDisplay),
                         $frameTimeFormatted,
                         $timeFormatted,
                         $issueKeyLine,
-                        $descriptionLine,
+                        PlainText::format($descriptionLine),
                     ]);
                 } else {
                     // Subsequent lines only show issue keys and description (other columns empty)
@@ -258,7 +264,7 @@ class TimesheetListCommand extends Command
                         '',
                         '',
                         $issueKeyLine,
-                        $descriptionLine,
+                        PlainText::format($descriptionLine),
                     ]);
                 }
             }
@@ -343,7 +349,7 @@ class TimesheetListCommand extends Command
     private function calculateFrameTime(\Tcrawf\Zebra\Timesheet\TimesheetInterface $timesheet, array $frames): string
     {
         // Extract issue keys from timesheet description
-        $timesheetIssueKeys = $this->extractIssueKeys($timesheet->description);
+        $timesheetIssueKeys = IssueKeyExtractor::extract($timesheet->description);
         sort($timesheetIssueKeys);
 
         // Filter to only completed frames with matching activity and issue keys
@@ -379,10 +385,23 @@ class TimesheetListCommand extends Command
             return '-';
         }
 
+        // from-frames creates one timesheet for each role. The role can be changed by hand, though.
+        $framesOfRole = array_filter(
+            $matchingFrames,
+            static fn($frame) => $frame->isIndividual === $timesheet->individualAction
+                && $frame->roleId === $timesheet->roleId
+        );
+        if ($framesOfRole !== []) {
+            $matchingFrames = $framesOfRole;
+        }
+
         // Aggregate duration from all matching frames
         $totalSeconds = 0;
+        $zurichDate = $timesheet->date->copy()->setTimezone('Europe/Zurich');
+        $dayStart = $zurichDate->copy()->startOfDay();
+        $dayEnd = $zurichDate->copy()->endOfDay();
         foreach ($matchingFrames as $frame) {
-            $duration = $frame->getDuration();
+            $duration = FrameDuration::within($frame, $dayStart, $dayEnd);
             if ($duration !== null) {
                 $totalSeconds += $duration;
             }
@@ -392,29 +411,6 @@ class TimesheetListCommand extends Command
         $totalHours = $totalSeconds / 3600;
 
         return sprintf('%.2f', $totalHours);
-    }
-
-    /**
-     * Extract issue keys from description.
-     * Issue keys have the format: 2-6 uppercase letters, hyphen, 1-5 digits (e.g., AA-1234, ABC-12345).
-     * Uses the same pattern as Frame::extractIssues().
-     *
-     * @param string $description The description to extract issue keys from
-     * @return array<string> Array of issue keys found in the description
-     */
-    private function extractIssueKeys(string $description): array
-    {
-        if (empty($description)) {
-            return [];
-        }
-
-        // Pattern: 2-6 uppercase letters, hyphen, 1-5 digits
-        $pattern = '/[A-Z]{2,6}-\d{1,5}/';
-        preg_match_all($pattern, $description, $matches);
-
-        // Return unique issue keys
-        // preg_match_all always populates $matches[0], even if empty
-        return array_values(array_unique($matches[0]));
     }
 
     /**

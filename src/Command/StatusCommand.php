@@ -57,12 +57,12 @@ class StatusCommand extends Command
         $elapsedOnly = $input->getOption('elapsed');
 
         if ($projectOnly) {
-            $io->writeln($this->getProjectName($frame));
+            $io->writeln(PlainText::format($this->getProjectName($frame)));
             return Command::SUCCESS;
         }
 
         if ($activityOnly) {
-            $io->writeln($frame->activity->name);
+            $io->writeln(PlainText::format($frame->activity->name));
             return Command::SUCCESS;
         }
 
@@ -77,24 +77,14 @@ class StatusCommand extends Command
         $elapsed = $this->getElapsedTime($frame);
 
         $description = trim($frame->description);
-        if ($description !== '') {
-            $io->writeln(sprintf(
-                'Project %s [%s] started %s (%s) - %s',
-                $this->getProjectName($frame),
-                $frame->activity->name,
-                $elapsed,
-                $startTimeLocal->toDateTimeString(),
-                $description
-            ));
-        } else {
-            $io->writeln(sprintf(
-                'Project %s [%s] started %s (%s)',
-                $this->getProjectName($frame),
-                $frame->activity->name,
-                $elapsed,
-                $startTimeLocal->toDateTimeString()
-            ));
-        }
+        $io->writeln(PlainText::format(sprintf(
+            'Project %s [%s] started %s (%s)%s',
+            $this->getProjectName($frame),
+            $frame->activity->name,
+            $elapsed,
+            $startTimeLocal->toDateTimeString(),
+            $description !== '' ? ' - ' . $description : ''
+        )));
 
         return Command::SUCCESS;
     }
@@ -120,7 +110,7 @@ class StatusCommand extends Command
     {
         $now = \Carbon\Carbon::now()->utc();
         $startTime = $frame->startTime;
-        $elapsedSeconds = $now->diffInSeconds($startTime);
+        $elapsedSeconds = (int) $startTime->diffInSeconds($now, true);
 
         $hours = floor($elapsedSeconds / 3600);
         $minutes = floor(($elapsedSeconds % 3600) / 60);

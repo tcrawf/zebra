@@ -15,10 +15,14 @@ use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Command\Autocompletion\TaskAutocompletion;
-use Tcrawf\Zebra\Command\PhpUnitDetectionTrait;
+use Tcrawf\Zebra\Command\PlainText;
 use Tcrawf\Zebra\Command\Trait\ActivityResolutionTrait;
+use Tcrawf\Zebra\Editor\EditedJson;
+use Tcrawf\Zebra\Editor\EditorException;
+use Tcrawf\Zebra\Editor\ExternalEditor;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\EntityKey\EntitySource;
+use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Task\TaskFactory;
 use Tcrawf\Zebra\Task\TaskInterface;
@@ -29,14 +33,28 @@ use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 class EditCommand extends Command
 {
     use ActivityResolutionTrait;
-    use PhpUnitDetectionTrait;
+    use TaskOutputTrait;
+
+    /** Types of the values in the JSON that the user edits */
+    private const array EDITED_TYPES = [
+        'summary' => ['string'],
+        'status' => ['string', 'null'],
+        'activity' => ['array', 'null'],
+        'activity.key' => ['array'],
+        'activity.key.id' => ['string', 'int'],
+        'activity.key.source' => ['string'],
+        'due' => ['string', 'null'],
+        'issueTags' => ['array', 'null'],
+        'completionNote' => ['string', 'null'],
+    ];
 
     public function __construct(
         private readonly TaskRepositoryInterface $taskRepository,
         private readonly ActivityRepositoryInterface $activityRepository,
         private readonly ProjectRepositoryInterface $projectRepository,
         private readonly TaskAutocompletion $autocompletion,
-        private readonly TimezoneFormatter $timezoneFormatter
+        private readonly TimezoneFormatter $timezoneFormatter,
+        private readonly ExternalEditor $externalEditor = new ExternalEditor()
     ) {
         parent::__construct();
     }
@@ -93,7 +111,7 @@ class EditCommand extends Command
         // Get existing task
         $task = $this->taskRepository->get($uuid);
         if ($task === null) {
-            $io->error("Task with UUID '{$uuid}' not found");
+            $io->error(PlainText::removeControlSequences("Task with UUID '{$uuid}' not found"));
             return Command::FAILURE;
         }
 
@@ -139,7 +157,7 @@ class EditCommand extends Command
             } else {
                 $activity = $this->resolveActivity($activityIdentifier, $io);
                 if ($activity === null) {
-                    $io->error("Activity '{$activityIdentifier}' not found");
+                    $io->error(PlainText::removeControlSequences("Activity '{$activityIdentifier}' not found"));
                     return Command::FAILURE;
                 }
             }
@@ -154,7 +172,9 @@ class EditCommand extends Command
                 try {
                     $dueAt = Carbon::parse($dueStr);
                 } catch (\Exception $e) {
-                    $io->error("Invalid due date format: {$dueStr}. Use ISO 8601 format.");
+                    $io->error(
+                        PlainText::removeControlSequences("Invalid due date format: {$dueStr}. Use ISO 8601 format.")
+                    );
                     return Command::FAILURE;
                 }
             }
@@ -171,7 +191,7 @@ class EditCommand extends Command
 
         // If summary changed, extract tags from new summary and merge with existing tags
         if ($summaryChanged) {
-            $extractedTags = $this->extractIssueTags($summary);
+            $extractedTags = IssueKeyExtractor::extract($summary);
             // Merge extracted tags with existing tags (remove duplicates)
             $finalIssueTags = array_values(array_unique(array_merge($finalIssueTags, $extractedTags)));
         }
@@ -188,7 +208,9 @@ class EditCommand extends Command
                     return Command::FAILURE;
                 }
             } catch (\ValueError $e) {
-                $io->error("Invalid status '{$statusStr}'. Valid values: open, in-progress");
+                $io->error(
+                    PlainText::removeControlSequences("Invalid status '{$statusStr}'. Valid values: open, in-progress")
+                );
                 return Command::FAILURE;
             }
         }
@@ -210,22 +232,11 @@ class EditCommand extends Command
             $this->taskRepository->update($updatedTask);
 
             $io->success('Task updated successfully');
-            $io->writeln(sprintf('UUID: %s', $updatedTask->uuid));
-            $io->writeln(sprintf('Summary: %s', $updatedTask->summary));
-            $io->writeln(sprintf('Status: %s', $updatedTask->status->value));
-            if (!empty($updatedTask->issueTags)) {
-                $io->writeln(sprintf('Issue tags: %s', implode(', ', $updatedTask->issueTags)));
-            }
-            if ($updatedTask->activity !== null) {
-                $io->writeln(sprintf('Activity: %s', $updatedTask->activity->name));
-            }
-            if ($updatedTask->dueAt !== null) {
-                $io->writeln(sprintf('Due: %s', $updatedTask->dueAt->toDateTimeString()));
-            }
+            $this->writeTask($io, $updatedTask);
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }
@@ -274,18 +285,14 @@ class EditCommand extends Command
         $jsonTemplate = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
 
         // Open in editor with retry loop
-        $editor = $this->getEditor($input);
+        $editor = $input->getOption('editor');
         $text = $jsonTemplate;
 
         while (true) {
-            $editedJson = $this->openInEditor($text, $editor);
-
-            // Check if editor failed to open
-            if ($editedJson === null) {
-                $io->error(
-                    'Failed to open editor. Please ensure you are in an interactive terminal ' .
-                    'and have a valid editor configured ($EDITOR or $VISUAL).'
-                );
+            try {
+                $editedJson = $this->externalEditor->edit($text, $editor);
+            } catch (EditorException $e) {
+                $io->error(PlainText::removeControlSequences($e->getMessage()));
                 return Command::FAILURE;
             }
 
@@ -296,7 +303,7 @@ class EditCommand extends Command
             }
 
             try {
-                $editedData = json_decode($editedJson, true, 512, JSON_THROW_ON_ERROR);
+                $editedData = EditedJson::decode($editedJson, self::EDITED_TYPES);
 
                 // Validate required fields
                 if (!isset($editedData['summary'])) {
@@ -316,20 +323,25 @@ class EditCommand extends Command
                 if (array_key_exists('activity', $editedData)) {
                     if ($editedData['activity'] === null) {
                         $activity = null;
-                    } elseif (isset($editedData['activity']['key'])) {
-                        $identifier = $editedData['activity']['key']['id'];
-                        $source = EntitySource::from($editedData['activity']['key']['source']);
+                    } elseif (
+                        isset($editedData['activity']['key'])
+                        && $editedData['activity']['key'] !== ($data['activity']['key'] ?? null)
+                    ) {
+                        $identifier = (string) ($editedData['activity']['key']['id'] ?? '');
 
                         // Try to resolve by alias first
                         $newActivity = $this->activityRepository->getByAlias($identifier);
 
                         if ($newActivity === null) {
                             // Not found by alias, try as ID
-                            if (ctype_digit($identifier)) {
-                                $entityKey = new EntityKey($source, (int) $identifier);
-                            } else {
-                                $entityKey = EntityKey::local($identifier);
-                            }
+                            $source = EntitySource::tryFrom($editedData['activity']['key']['source'] ?? '');
+                            $entityKey = match (true) {
+                                $source === null => throw new \RuntimeException(
+                                    'The source of the activity must be "local" or "zebra".'
+                                ),
+                                ctype_digit($identifier) => EntityKey::zebra((int) $identifier),
+                                default => EntityKey::local($identifier),
+                            };
                             $newActivity = $this->activityRepository->get($entityKey);
                         }
 
@@ -346,7 +358,7 @@ class EditCommand extends Command
                 if (array_key_exists('due', $editedData)) {
                     if ($editedData['due'] === null) {
                         $dueAt = null;
-                    } else {
+                    } elseif ($editedData['due'] !== $data['due']) {
                         try {
                             $dueAt = Carbon::parse($editedData['due']);
                         } catch (\Exception $e) {
@@ -357,13 +369,16 @@ class EditCommand extends Command
 
                 // Parse issue tags
                 $issueTags = $task->issueTags;
-                if (isset($editedData['issueTags']) && is_array($editedData['issueTags'])) {
-                    $issueTags = $editedData['issueTags'];
+                if (isset($editedData['issueTags'])) {
+                    $issueTags = array_values($editedData['issueTags']);
+                    if (!array_all($issueTags, static fn(mixed $tag): bool => is_string($tag))) {
+                        throw new \RuntimeException('"issueTags" must be a list of texts in quotes.');
+                    }
                 }
 
                 // If summary changed, extract tags from new summary and merge with existing tags
                 if ($summaryChanged) {
-                    $extractedTags = $this->extractIssueTags($summary);
+                    $extractedTags = IssueKeyExtractor::extract($summary);
                     // Merge extracted tags with existing tags (remove duplicates)
                     $issueTags = array_values(array_unique(array_merge($issueTags, $extractedTags)));
                 }
@@ -407,44 +422,21 @@ class EditCommand extends Command
                 $this->taskRepository->update($updatedTask);
 
                 $io->success('Task updated successfully');
-                $io->writeln(sprintf('UUID: %s', $updatedTask->uuid));
-                $io->writeln(sprintf('Summary: %s', $updatedTask->summary));
-                $io->writeln(sprintf('Status: %s', $updatedTask->status->value));
-                if (!empty($updatedTask->issueTags)) {
-                    $io->writeln(sprintf('Issue tags: %s', implode(', ', $updatedTask->issueTags)));
-                }
-                if ($updatedTask->activity !== null) {
-                    $io->writeln(sprintf('Activity: %s', $updatedTask->activity->name));
-                }
-                if ($updatedTask->dueAt !== null) {
-                    $io->writeln(sprintf('Due: %s', $updatedTask->dueAt->toDateTimeString()));
-                }
+                $this->writeTask($io, $updatedTask);
 
                 return Command::SUCCESS;
-            } catch (\JsonException $e) {
-                $io->writeln('<fg=red>Invalid JSON: ' . $e->getMessage() . '</fg=red>');
-                $retry = $io->confirm('Would you like to edit again?', true);
-                if (!$retry) {
-                    return Command::FAILURE;
-                }
-                $text = $editedJson; // Use the invalid JSON as starting point for retry
-                continue;
-            } catch (\RuntimeException $e) {
-                $io->writeln('<fg=red>' . $e->getMessage() . '</fg=red>');
-                $retry = $io->confirm('Would you like to edit again?', true);
-                if (!$retry) {
-                    return Command::FAILURE;
-                }
-                $text = $editedJson; // Use the edited JSON as starting point for retry
-                continue;
             } catch (\Exception $e) {
-                $io->writeln('<fg=red>An error occurred: ' . $e->getMessage() . '</fg=red>');
-                $retry = $io->confirm('Would you like to edit again?', true);
-                if (!$retry) {
+                $io->writeln(sprintf(
+                    '<fg=red>%s%s</fg=red>',
+                    $e instanceof \JsonException ? 'Invalid JSON: ' : '',
+                    PlainText::format($e->getMessage())
+                ));
+                // Without interaction nothing is asked. Symfony also switches it off when the input ends.
+                if (!$io->confirm('Would you like to edit again?', true) || !$input->isInteractive()) {
+                    $io->writeln('The task was not changed.');
                     return Command::FAILURE;
                 }
                 $text = $editedJson; // Use the edited JSON as starting point for retry
-                continue;
             }
         }
     }
@@ -463,301 +455,6 @@ class EditCommand extends Command
     protected function getProjectRepository(): ProjectRepositoryInterface
     {
         return $this->projectRepository;
-    }
-
-    /**
-     * Get the editor command to use.
-     *
-     * @param InputInterface $input
-     * @return string
-     */
-    private function getEditor(InputInterface $input): string
-    {
-        $editor = $input->getOption('editor');
-        if ($editor !== null) {
-            $validated = $this->validateEditorCommand($editor);
-            if ($validated !== null) {
-                return $validated;
-            }
-            // Invalid editor from option, fall through to defaults
-        }
-
-        // Try environment variables
-        $editor = getenv('VISUAL');
-        if ($editor !== false) {
-            $validated = $this->validateEditorCommand($editor);
-            if ($validated !== null) {
-                return $validated;
-            }
-        }
-
-        $editor = getenv('EDITOR');
-        if ($editor !== false) {
-            $validated = $this->validateEditorCommand($editor);
-            if ($validated !== null) {
-                return $validated;
-            }
-        }
-
-        // Default editors
-        if (PHP_OS_FAMILY === 'Windows') {
-            return 'notepad';
-        }
-
-        // Try common Unix editors
-        $editors = ['vim', 'nano', 'vi'];
-        foreach ($editors as $ed) {
-            $whichCommand = 'which ' . escapeshellarg($ed) . ' 2>/dev/null';
-            if (shell_exec($whichCommand) !== null) {
-                return $ed;
-            }
-        }
-
-        return 'vi'; // Fallback
-    }
-
-    /**
-     * Validate editor command to prevent command injection and path traversal.
-     *
-     * @param string $editor
-     * @return string|null Returns validated editor path or null if invalid
-     */
-    private function validateEditorCommand(string $editor): ?string
-    {
-        // Remove any whitespace
-        $editor = trim($editor);
-
-        // Empty string is invalid
-        if ($editor === '') {
-            return null;
-        }
-
-        // Prevent null bytes and invalid path characters
-        // Since we use array syntax with proc_open(), shell metacharacters won't execute,
-        // but we still reject them as invalid path characters
-        if (str_contains($editor, "\0") || str_contains($editor, ';') || str_contains($editor, ' ')) {
-            return null;
-        }
-
-        // Check if it's a simple executable name (no path separators)
-        $isSimpleName = !str_contains($editor, '/') && !str_contains($editor, '\\');
-
-        if ($isSimpleName) {
-            // Simple executable name - use basename() to ensure no path components
-            // and validate it contains only safe characters using ctype functions
-            $commandName = basename($editor);
-            if ($commandName === $editor && ctype_alnum(str_replace(['-', '_', '.'], '', $commandName))) {
-                return $editor;
-            }
-            return null;
-        }
-
-        // It's a path - must be absolute (start with / on Unix or drive letter on Windows)
-        // Relative paths are not allowed for security (prevents directory traversal)
-        $isAbsolute = str_starts_with($editor, '/')
-            || (PHP_OS_FAMILY === 'Windows' && preg_match('/^[A-Z]:/i', $editor));
-
-        if (!$isAbsolute) {
-            // Relative paths are not allowed - they could be used for directory traversal
-            return null;
-        }
-
-        // Resolve path to prevent directory traversal
-        // Use realpath() to resolve any .. components and normalize the path
-        $resolvedPath = realpath($editor);
-
-        if ($resolvedPath !== false) {
-            // Path exists and was resolved - use the resolved path
-            // This ensures any .. components are resolved
-            $editor = $resolvedPath;
-        } else {
-            // Path doesn't exist yet (e.g., test editor scripts)
-            // Manually resolve .. components to prevent directory traversal
-            $normalizedPath = $this->normalizePath($editor);
-            if ($normalizedPath === null || str_contains($normalizedPath, '..')) {
-                return null;
-            }
-            $editor = $normalizedPath;
-        }
-
-        // Final check: ensure resolved path doesn't contain ..
-        if (str_contains($editor, '..')) {
-            return null;
-        }
-
-        // Prevent protocol-like strings (multiple slashes at start on Unix)
-        if (PHP_OS_FAMILY !== 'Windows' && str_starts_with($editor, '//')) {
-            return null;
-        }
-
-        return $editor;
-    }
-
-    /**
-     * Normalize an absolute path by resolving .. and . components without requiring the path to exist.
-     *
-     * @param string $path Must be an absolute path
-     * @return string|null Normalized path or null if invalid
-     */
-    private function normalizePath(string $path): ?string
-    {
-        // Normalize separators
-        $normalized = str_replace('\\', '/', $path);
-
-        // Extract Windows drive letter if present
-        $driveLetter = '';
-        if (PHP_OS_FAMILY === 'Windows' && preg_match('/^([A-Z]:)/i', $normalized, $matches)) {
-            $driveLetter = $matches[1];
-            $normalized = substr($normalized, 2);
-        }
-
-        // Split by directory separator
-        $components = explode('/', $normalized);
-        $parts = [];
-
-        foreach ($components as $component) {
-            if ($component === '' || $component === '.') {
-                continue;
-            }
-
-            if ($component === '..') {
-                if (empty($parts)) {
-                    return null;
-                }
-                array_pop($parts);
-            } else {
-                $parts[] = $component;
-            }
-        }
-
-        // Reconstruct path
-        $result = implode('/', $parts);
-
-        if ($driveLetter !== '') {
-            $result = $driveLetter . '/' . $result;
-        } else {
-            $result = '/' . $result;
-        }
-
-        return $result;
-    }
-
-    /**
-     * Open content in editor and return edited content.
-     *
-     * @param string $content
-     * @param string $editor
-     * @return string|null
-     */
-    private function openInEditor(string $content, string $editor): ?string
-    {
-        // Validate editor command before use
-        $validatedEditor = $this->validateEditorCommand($editor);
-        if ($validatedEditor === null) {
-            return null;
-        }
-
-        // Check if we're running in a test environment
-        $isTestEnvironment = $this->isPhpUnitRunning();
-
-        // Check if we're in a non-interactive environment
-        $isStdinTty = function_exists('stream_isatty')
-            && defined('STDIN')
-            && is_resource(STDIN)
-            && stream_isatty(STDIN);
-
-        // Check if editor is likely a test script (non-interactive)
-        $isTestScript = str_contains($validatedEditor, 'test')
-            || str_starts_with($validatedEditor, sys_get_temp_dir())
-            || str_contains($validatedEditor, 'zebra_test_editor');
-
-        // In test environments, only allow test scripts
-        if ($isTestEnvironment && !$isTestScript) {
-            return null;
-        }
-
-        // If STDIN is not a TTY and it's not a test script, don't open interactive editors
-        if (!$isStdinTty && !$isTestScript) {
-            return null;
-        }
-
-        // Create temp file with .json extension so nano can detect syntax highlighting
-        $tmpFile = sys_get_temp_dir() . '/zebra_task_edit_' . uniqid('', true) . '.json';
-        file_put_contents($tmpFile, $content);
-
-        // Open editor using proc_open for better control over process handling
-        if ($isTestScript) {
-            $nullDevice = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
-            $descriptorspec = [
-                0 => ['file', $nullDevice, 'r'],
-                1 => ['pipe', 'w'],
-                2 => ['pipe', 'w'],
-            ];
-        } else {
-            $descriptorspec = [
-                0 => STDIN,
-                1 => STDOUT,
-                2 => STDERR,
-            ];
-        }
-
-        $process = @proc_open([$validatedEditor, $tmpFile], $descriptorspec, $pipes);
-
-        if (!is_resource($process)) {
-            unlink($tmpFile);
-            return null;
-        }
-
-        // Close any pipes we're not using
-        foreach ($pipes as $pipe) {
-            if (is_resource($pipe)) {
-                if ($isTestScript) {
-                    stream_set_blocking($pipe, false);
-                    while (!feof($pipe)) {
-                        $data = fread($pipe, 8192);
-                        if ($data === false || $data === '') {
-                            break;
-                        }
-                    }
-                }
-                fclose($pipe);
-            }
-        }
-
-        // Wait for the editor process to complete
-        $exitCode = proc_close($process);
-
-        if ($exitCode !== 0) {
-            unlink($tmpFile);
-            return null;
-        }
-
-        $editedContent = file_get_contents($tmpFile);
-        unlink($tmpFile);
-
-        return $editedContent;
-    }
-
-    /**
-     * Extract issue tags from summary.
-     * Issue tags have the format: 2-6 uppercase letters, hyphen, 1-5 digits (e.g., AA-1234, ABC-12345).
-     *
-     * @param string $summary The summary to extract issue tags from
-     * @return array Array of issue tags found in the summary
-     */
-    private function extractIssueTags(string $summary): array
-    {
-        if (empty($summary)) {
-            return [];
-        }
-
-        // Pattern: 2-6 uppercase letters, hyphen, 1-5 digits
-        $pattern = '/[A-Z]{2,6}-\d{1,5}/';
-        preg_match_all($pattern, $summary, $matches);
-
-        // Return unique issue tags
-        // preg_match_all always populates $matches[0], even if empty
-        return array_values(array_unique($matches[0]));
     }
 
     public function complete(CompletionInput $input, CompletionSuggestions $suggestions): void
