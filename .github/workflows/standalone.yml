@@ -88,8 +88,9 @@ jobs:
             *) mv "$SPC_FILE" spc.exe ;;
           esac
           ./spc doctor --auto-fix
+          # Without --dl-parallel: on Windows, spc 3.0.1 then loses answers of the GitHub API
           ./spc build:php "$EXTENSIONS" --build-micro \
-            --dl-with-php="$PHP_VERSION" --dl-prefer-binary --dl-parallel=4 --dl-retry=3
+            --dl-with-php="$PHP_VERSION" --dl-prefer-binary --dl-retry=3
           cp buildroot/bin/micro.sfx ../runtime/
           # The licenses of the libraries in the runtime must be published with it
           for file in buildroot/license/*.txt; do
