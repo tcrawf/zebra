@@ -145,6 +145,15 @@ class TaskTimesTest extends TaskCommandTestCase
         $this->assertStringContainsString('The task was not changed', $this->display);
     }
 
+    public function testInvalidEditFailsWhenTheInputEndsBeforeTheAnswer(): void
+    {
+        $this->saveTask();
+
+        $this->assertSame(1, $this->editJson(['{"summary": 5}'], []));
+        $this->assertCount(1, $this->shownTexts);
+        $this->assertStringContainsString('The task was not changed', $this->display);
+    }
+
     public function testUnchangedDueTimeInRepeatedHourIsKept(): void
     {
         $dueAt = (int) strtotime('2026-10-25T00:10:00Z');

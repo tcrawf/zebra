@@ -427,11 +427,9 @@ class EditCommand extends Command
                     $e instanceof \JsonException ? 'Invalid JSON: ' : '',
                     PlainText::format($e->getMessage())
                 ));
-                if (!$input->isInteractive()) {
+                // Without interaction nothing is asked. Symfony also switches it off when the input ends.
+                if (!$io->confirm('Would you like to edit again?', true) || !$input->isInteractive()) {
                     $io->writeln('The task was not changed.');
-                    return Command::FAILURE;
-                }
-                if (!$io->confirm('Would you like to edit again?', true)) {
                     return Command::FAILURE;
                 }
                 $text = $editedJson; // Use the edited JSON as starting point for retry

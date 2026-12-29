@@ -174,10 +174,11 @@ class EditCommand extends Command
                     : $this->findNewOverlap($frame, $updatedFrame);
                 if ($overlappingFrame !== null) {
                     $message = sprintf('The time overlaps with %s.', FrameFormatter::summarize($overlappingFrame));
-                    if (!$input->isInteractive()) {
-                        throw new \RuntimeException($message . ' Use --force to save it anyway.');
-                    }
                     if (!$io->confirm(PlainText::format($message) . ' Save it anyway?', false)) {
+                        // Without interaction nothing is asked. Symfony also switches it off when the input ends.
+                        if (!$input->isInteractive()) {
+                            throw new \RuntimeException($message . ' Use --force to save it anyway.');
+                        }
                         $text = $editedJson;
                         continue;
                     }
@@ -192,11 +193,11 @@ class EditCommand extends Command
                     $e instanceof \JsonException ? 'Invalid JSON: ' : '',
                     PlainText::format($e->getMessage())
                 ));
-                if (!$input->isInteractive()) {
+                // Without interaction nothing is asked. Symfony also switches it off when the input ends.
+                if (!$io->confirm('Would you like to edit again?', true) || !$input->isInteractive()) {
                     $io->writeln('The frame was not changed.');
                     return Command::FAILURE;
                 }
-                $this->pauseForUser($input, $io);
                 $text = $editedJson; // Use edited text for next iteration
             }
         }
@@ -457,6 +458,13 @@ class EditCommand extends Command
 
     private function saveFrame(SymfonyStyle $io, FrameInterface $frame, FrameInterface $updatedFrame): void
     {
+        // Otherwise a stopped frame would run again, or another running frame would be lost
+        if ($frame->isActive() && $this->frameRepository->getCurrent()?->uuid !== $frame->uuid) {
+            throw new \RuntimeException(
+                'The frame was stopped or cancelled in the meantime. Run "zebra edit" again to change it.'
+            );
+        }
+
         if ($updatedFrame->isActive()) {
             // Current frame remains active - update it as current
             $this->frameRepository->saveCurrent($updatedFrame);
@@ -496,41 +504,6 @@ class EditCommand extends Command
     protected function getProjectRepository(): ProjectRepositoryInterface
     {
         return $this->projectRepository;
-    }
-
-    /**
-     * Pause and wait for user to press Enter (equivalent to click.pause()).
-     *
-     * @param InputInterface $input
-     * @param SymfonyStyle $io
-     * @return void
-     */
-    private function pauseForUser(InputInterface $input, SymfonyStyle $io): void
-    {
-        $io->writeln('<comment>Press Enter to continue editing...</comment>');
-        // Only pause if input is interactive, STDIN is available, is a TTY, and not in test environment
-        // This prevents hanging in non-interactive environments and tests
-        // Check multiple conditions to ensure we don't block in test environments
-        $phpunitRunning = getenv('PHPUNIT_RUNNING');
-        $phpunitEnv = getenv('PHPUNIT');
-        $isTestEnvironment = ($phpunitRunning !== false && $phpunitRunning !== '') ||
-            ($phpunitEnv !== false && $phpunitEnv !== '') ||
-            class_exists(\PHPUnit\Framework\TestCase::class, false);
-
-        $shouldPause = $input->isInteractive() &&
-            !$isTestEnvironment &&
-            defined('STDIN') &&
-            is_resource(STDIN) &&
-            stream_isatty(STDIN);
-
-        if ($shouldPause) {
-            $line = fgets(STDIN);
-            // Consume the input even if empty (user just pressed Enter)
-            if ($line === false) {
-                // STDIN was closed, continue without blocking
-                return;
-            }
-        }
     }
 
     /**

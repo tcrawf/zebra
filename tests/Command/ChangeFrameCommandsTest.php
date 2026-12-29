@@ -122,6 +122,55 @@ class ChangeFrameCommandsTest extends TrackingTestCase
         $this->assertSame($this->time('09:30')->getTimestamp(), $this->load($frame)->getStartTimestamp());
     }
 
+    public function testEditorFailsWhenTheInputEndsBeforeTheAnswer(): void
+    {
+        $this->addFrame('09:00', '10:00');
+        $frame = $this->addFrame('10:00', '11:00');
+
+        $this->assertSame(1, $this->editJson(
+            static fn(array $data): array => ['start' => '2026-03-10 09:30:00'] + $data,
+            []
+        ));
+        $this->assertStringContainsString('--force', $this->display);
+
+        $this->assertSame(1, $this->editJson(static fn(array $data): array => ['role_id' => '10'] + $data, []));
+        $this->assertCount(1, $this->shownTexts);
+        $this->assertSame($frame->toArray(), $this->load($frame)->toArray());
+    }
+
+    public function testFrameThatWasStoppedWhileEditingDoesNotRunAgain(): void
+    {
+        $frame = $this->startFrame('09:00', 'before');
+
+        $status = $this->editJson(function (array $data): array {
+            $this->track->stop();
+
+            return ['description' => 'after'] + $data;
+        }, frame: $frame);
+
+        $this->assertSame(1, $status);
+        $this->assertStringContainsString('stopped or cancelled in the meantime', $this->display);
+        $this->assertFalse($this->track->isStarted());
+        $this->assertSame('before', $this->load($frame)->description);
+    }
+
+    public function testStoppingInTheEditorDoesNotLoseAnotherRunningFrame(): void
+    {
+        $frame = $this->startFrame('09:00');
+        $next = null;
+
+        $status = $this->editJson(function (array $data) use (&$next): array {
+            $this->track->cancel();
+            $next = $this->startFrame('11:00');
+
+            return ['stop' => '2026-03-10 10:00:00'] + $data;
+        }, frame: $frame);
+
+        $this->assertSame(1, $status);
+        $this->assertSame($next?->uuid, $this->track->getCurrent()?->uuid);
+        $this->assertSame([], $this->frames->all());
+    }
+
     public function testFrameWithoutDurationIsRefused(): void
     {
         $this->addFrame('09:00', '10:00');
@@ -140,7 +189,7 @@ class ChangeFrameCommandsTest extends TrackingTestCase
 
         $status = $this->editJson(
             static fn(array $data): array => $change + $data,
-            [],
+            ['yes'],
             [static fn(array $data): array => ['role_id' => 10, 'isIndividual' => false, 'description' => 'after',
                 'start' => '2026-03-10 09:00:00'] + $data]
         );
@@ -268,14 +317,18 @@ class ChangeFrameCommandsTest extends TrackingTestCase
     }
 
     /**
-     * Edit the last frame in the editor.
+     * Edit a frame in the editor, by default the last one.
      *
      * @param callable(array<string, mixed>): array<string, mixed> $change
      * @param list<string>|null $answers Null if the input is not interactive
      * @param list<callable|null> $nextChanges Changes when the editor opens again, null to change nothing
      */
-    private function editJson(callable $change, array|null $answers = null, array $nextChanges = []): int
-    {
+    private function editJson(
+        callable $change,
+        array|null $answers = null,
+        array $nextChanges = [],
+        FrameInterface|null $frame = null
+    ): int {
         $this->shownTexts = [];
         $changes = [$change, ...$nextChanges];
         $editor = $this->createStub(ExternalEditor::class);
@@ -286,7 +339,7 @@ class ChangeFrameCommandsTest extends TrackingTestCase
             return $change === null ? $text : (string) json_encode($change((array) json_decode($text, true)));
         });
 
-        return $this->execute($this->createEditCommand($editor), ['frame' => '-1'], $answers);
+        return $this->execute($this->createEditCommand($editor), ['frame' => $frame->uuid ?? '-1'], $answers);
     }
 
     private function createEditCommand(ExternalEditor $editor): EditCommand
