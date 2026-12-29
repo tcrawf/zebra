@@ -134,6 +134,11 @@ class TimesheetFactory
         $individualAction = $isLocalUsed('individualAction')
             ? $local->individualAction && $remote->role === null
             : $remote->individualAction;
+        // The flag cannot be sent to Zebra. An entry that needs a role but has none can only be individual, if the
+        // local timesheet says so. Otherwise changes of such an entry could never be pulled.
+        if ($local?->individualAction === true && $remote->role === null && $remote->activity->roleRequired) {
+            $individualAction = true;
+        }
         $localRole = $individualAction ? null : $local?->role;
 
         return self::create(

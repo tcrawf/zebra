@@ -179,7 +179,7 @@ class TimesheetCommandsTest extends TimesheetSyncTestCase
         $this->storeTimesheet();
         $before = $this->getTimesheet()->toArray();
         $editor = TestEditorHelper::createTestEditorScript('sequence', [$content, null]);
-        $output = $this->edit(['timesheet' => self::UUID, '--editor' => $editor]);
+        $output = $this->edit(['timesheet' => self::UUID, '--editor' => $editor], ['']);
         unlink($editor);
         unlink($editor . '.state');
 
@@ -202,11 +202,24 @@ class TimesheetCommandsTest extends TimesheetSyncTestCase
             ['{"date": "2026-03-10", "time": 1, "isIndividual": "no"}', 'isIndividual must be true or false'],
             ['{"date": "2026-03-10", "time": 1, "role_id": [1]}', 'role_id must be a number'],
             ['{"date": "2026-03-10", "time": 1, "activity": {"key": {"id": []}}}', 'needs an alias or an ID'],
+            ['{"date": "2026-03-10", "time": 1, "activity": "meetings"}', 'needs an alias or an ID'],
             ['{"date": 20260310, "time": 1}', 'date must be a text'],
             ['{"date": "2025-02-30", "time": 1}', 'does not exist'],
             ['{"date": "2026-03-10", "time": 25}', 'more than 24'],
             ['{"date": "2026-03-10", "time": "1h"}', 'must be a number of hours'],
         ];
+    }
+
+    public function testWrongEditorContentFailsWithoutInteraction(): void
+    {
+        $this->storeTimesheet();
+        $editor = TestEditorHelper::createTestEditorScript('custom', '{"date": "2026-03-10", "time": 99}');
+        foreach ([null, []] as $answers) {
+            $output = $this->edit(['timesheet' => self::UUID, '--editor' => $editor], $answers);
+            $this->assertSame(Command::FAILURE, $this->status);
+            $this->assertStringContainsString('The timesheet was not changed', $output);
+        }
+        unlink($editor);
     }
 
     public function testEditorClearsClientDescriptionWithNull(): void

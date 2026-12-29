@@ -8,6 +8,7 @@ use Carbon\Carbon;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Console\Command\Command;
 use Tcrawf\Zebra\Client\ZebraApiException;
+use Tcrawf\Zebra\Editor\ExternalEditor;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\Tests\Helper\TestEntityFactory;
 use Tcrawf\Zebra\Tests\Helper\TimesheetSyncTestCase;
@@ -465,6 +466,82 @@ class TimesheetSynchronisationTest extends TimesheetSyncTestCase
         $this->assertSame(Command::SUCCESS, $this->status, $output);
         $this->assertSame(2, substr_count($output, '<error>Name</error>'));
         $this->assertStringNotContainsString("\e", $output);
+    }
+
+    public function testPulledEntryIsLinkedToTheTimesheetWhosePushFailed(): void
+    {
+        $this->storeTimesheet(['frameUuids' => ['aaaaaaa1']]);
+        $this->api->setEntry(555);
+        $this->pull(['--date' => self::DAY]);
+
+        $this->assertCount(1, $this->timesheets->all());
+        $this->assertSame(555, $this->getTimesheet()->zebraId);
+        $this->assertSame(['aaaaaaa1'], $this->getTimesheet()->frameUuids);
+        $this->push(['--date' => self::DAY, '--force' => true]);
+        $this->assertSame([], $this->api->getWrites(), 'The entry must not be created a second time');
+    }
+
+    public function testPulledEntryIsNotLinkedToADifferentTimesheet(): void
+    {
+        $this->storeTimesheet(['time' => 2.0]);
+        $this->storeTimesheet(['uuid' => 'abcdef02', 'doNotSync' => true]);
+        $this->api->setEntry(555);
+        $this->pull(['--date' => self::DAY]);
+
+        $this->assertCount(3, $this->timesheets->all());
+        $this->assertNull($this->getTimesheet()->zebraId);
+        $this->assertNull($this->getTimesheet('abcdef02')->zebraId);
+    }
+
+    public function testChangeOfIndividualEntryCanBePulledAndEdited(): void
+    {
+        $this->knownActivities[123] = TestEntityFactory::createActivity(
+            EntityKey::zebra(123),
+            'Development',
+            null,
+            EntityKey::zebra(9),
+            null,
+            true
+        );
+        $this->storeTimesheet(['individualAction' => true, 'roleId' => null]);
+        $this->push(['uuid' => self::UUID, '--force' => true]);
+        $this->assertSame(Command::SUCCESS, $this->status);
+
+        $this->edit(['timesheet' => self::UUID, '--sync-remote' => true, '--time' => '2']);
+        $this->assertSame(Command::SUCCESS, $this->status);
+        $this->assertSame(2.0, $this->getTimesheet()->time);
+        $this->push(['uuid' => self::UUID, '--force' => true]);
+
+        $this->changeEntry(['time' => 3.0]);
+        $output = $this->pull(['--date' => self::DAY]);
+        $this->assertSame(Command::SUCCESS, $this->status, $output);
+        $this->assertSame(3.0, $this->getTimesheet()->time);
+        $this->assertTrue($this->getTimesheet()->individualAction);
+    }
+
+    public function testPullReportsThatAnEntryIsNotIndividualAnymore(): void
+    {
+        $this->createSyncedTimesheet(['individual_action' => true, 'role_id' => null]);
+        $this->changeEntry(['individual_action' => false]);
+        $output = $this->pull(['--date' => self::DAY]);
+
+        $this->assertStringContainsString('abcdef01 was an individual action, but Zebra does not show', $output);
+    }
+
+    public function testPushWhileTheEditorIsOpenDoesNotLeadToASecondEntry(): void
+    {
+        $this->storeTimesheet();
+        $editor = $this->createStub(ExternalEditor::class);
+        $editor->method('edit')->willReturnCallback(function (string $text): string {
+            $this->push(['uuid' => self::UUID, '--force' => true]);
+            return str_replace('"time": 1', '"time": 2', $text);
+        });
+        $this->edit(['timesheet' => self::UUID], null, $editor);
+        $this->assertSame(Command::SUCCESS, $this->status);
+        $this->push(['uuid' => self::UUID, '--force' => true]);
+
+        $this->assertSame(['POST', 'PUT 555'], $this->api->getWrites());
+        $this->assertSame(2.0, $this->api->entries[555]['time']);
     }
 
     private function createConflict(): void

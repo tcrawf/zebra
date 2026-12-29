@@ -15,6 +15,7 @@ use Tcrawf\Zebra\Command\Autocompletion\TimesheetAutocompletion;
 use Tcrawf\Zebra\Command\TimesheetEditCommand;
 use Tcrawf\Zebra\Command\TimesheetPullCommand;
 use Tcrawf\Zebra\Command\TimesheetPushCommand;
+use Tcrawf\Zebra\Editor\ExternalEditor;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
@@ -145,17 +146,22 @@ abstract class TimesheetSyncTestCase extends TestCase
 
     /**
      * @param array<string, mixed> $input
+     * @param list<string>|null $answers Null for a run that is not interactive
      */
-    protected function edit(array $input): string
-    {
+    protected function edit(
+        array $input,
+        ?array $answers = null,
+        ExternalEditor $editor = new ExternalEditor()
+    ): string {
         return $this->execute(new TimesheetEditCommand(
             $this->timesheets,
             $this->zebraTimesheets,
             $this->activities,
             $this->users,
             $this->createStub(TimesheetAutocompletion::class),
-            $this->createStub(ProjectRepositoryInterface::class)
-        ), $input);
+            $this->createStub(ProjectRepositoryInterface::class),
+            $editor
+        ), $input, $answers);
     }
 
     /**

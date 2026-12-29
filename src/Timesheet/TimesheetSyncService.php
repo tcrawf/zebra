@@ -70,7 +70,7 @@ class TimesheetSyncService implements TimesheetSyncServiceInterface
     }
 
     /**
-     * Store an entry of Zebra locally.
+     * Store an entry of Zebra locally. An unsynced local timesheet with the same contents is linked to it.
      *
      * @param TimesheetInterface $remote The entry as Zebra returned it
      * @param TimesheetInterface|null $local The linked local timesheet, which is overwritten
@@ -78,6 +78,7 @@ class TimesheetSyncService implements TimesheetSyncServiceInterface
      */
     public function pullFromZebra(TimesheetInterface $remote, ?TimesheetInterface $local): TimesheetInterface
     {
+        $local ??= $this->findUnlinkedTimesheet($remote);
         $timesheet = TimesheetFactory::fromZebra($remote, $local);
         if ($local === null) {
             $this->localRepository->save($timesheet);
@@ -86,6 +87,23 @@ class TimesheetSyncService implements TimesheetSyncServiceInterface
         }
 
         return $timesheet;
+    }
+
+    /**
+     * Find the local timesheet of an entry that Zebra stored although the push failed here, e.g. because of a timeout.
+     * As a second local timesheet, the entry would hide that the first one does not have to be created anymore.
+     */
+    private function findUnlinkedTimesheet(TimesheetInterface $remote): ?TimesheetInterface
+    {
+        return array_find(
+            $this->localRepository->all(),
+            static fn(TimesheetInterface $local): bool => $local->zebraId === null
+                && !$local->doNotSync
+                && array_diff_key(
+                    TimesheetComparison::getDifferences($local, $remote),
+                    [TimesheetComparison::INDIVIDUAL => true]
+                ) === []
+        );
     }
 
     /**

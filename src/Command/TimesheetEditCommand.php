@@ -240,9 +240,16 @@ class TimesheetEditCommand extends Command
                     $doNotSync = $this->getBoolean($editedData, 'doNotSync');
                 }
 
+                // The timesheet may have been pushed or got more frames while the editor was open. Without its new
+                // Zebra ID, the next push would create it a second time.
+                $currentTimesheet = $this->timesheetRepository->get($timesheet->uuid);
+                if ($currentTimesheet === null) {
+                    throw new \RuntimeException('The timesheet was deleted while the editor was open.');
+                }
+
                 // Recreate timesheet with edited data
                 $updatedTimesheet = TimesheetFactory::change(
-                    $timesheet,
+                    $timesheet->zebraId === null ? $currentTimesheet : $timesheet,
                     $activity,
                     $description,
                     $clientDescription,
@@ -250,7 +257,7 @@ class TimesheetEditCommand extends Command
                     $date,
                     $role,
                     $isIndividual,
-                    $timesheet->frameUuids,
+                    $currentTimesheet->frameUuids,
                     $doNotSync
                 );
 
@@ -267,7 +274,11 @@ class TimesheetEditCommand extends Command
                     $e instanceof \JsonException ? 'Invalid JSON: ' : '',
                     PlainText::format($e->getMessage())
                 ));
-                $this->pauseForUser($input, $io);
+                // Without interaction nothing is asked. Symfony also switches it off when the input ends.
+                if (!$io->confirm('Would you like to edit again?', true) || !$input->isInteractive()) {
+                    $io->writeln('The timesheet was not changed.');
+                    return Command::FAILURE;
+                }
                 $text = $editedJson;
             }
         }
@@ -285,12 +296,11 @@ class TimesheetEditCommand extends Command
         TimesheetInterface $timesheet,
         string $currentIdentifier
     ): ActivityInterface {
-        $key = $editedData['activity']['key'] ?? null;
-        if ($key === null) {
+        if (!isset($editedData['activity'])) {
             return $timesheet->activity;
         }
 
-        $identifier = $key['id'] ?? null;
+        $identifier = $editedData['activity']['key']['id'] ?? null;
         if (!is_string($identifier) && !is_int($identifier)) {
             throw new \RuntimeException('The activity needs an alias or an ID.');
         }
@@ -532,6 +542,14 @@ class TimesheetEditCommand extends Command
             $io->writeln('<comment>Zebra has no newer version. The local changes are kept.</comment>');
             return $timesheet;
         }
+        if (
+            $state === TimesheetSyncState::UpToDate
+            && TimesheetComparison::getDifferences($timesheet, $remoteTimesheet) !== []
+        ) {
+            // Values that Zebra did not take over, such as the individual flag, stay as they are
+            $io->writeln('<info>Zebra has no newer version.</info>');
+            return $timesheet;
+        }
 
         $updatedTimesheet = TimesheetFactory::fromZebra($remoteTimesheet, $timesheet);
         $this->timesheetRepository->update($updatedTimesheet);
@@ -615,41 +633,6 @@ class TimesheetEditCommand extends Command
         $io->success('Timesheet synced from Zebra. Proceeding with edit...');
 
         return $updatedTimesheet;
-    }
-
-    /**
-     * Pause and wait for user to press Enter.
-     *
-     * @param InputInterface $input
-     * @param SymfonyStyle $io
-     * @return void
-     */
-    private function pauseForUser(InputInterface $input, SymfonyStyle $io): void
-    {
-        $io->writeln('<comment>Press Enter to continue editing...</comment>');
-        // Only pause if input is interactive, STDIN is available, is a TTY, and not in test environment
-        // This prevents hanging in non-interactive environments and tests
-        // Check multiple conditions to ensure we don't block in test environments
-        $phpunitRunning = getenv('PHPUNIT_RUNNING');
-        $phpunitEnv = getenv('PHPUNIT');
-        $isTestEnvironment = ($phpunitRunning !== false && $phpunitRunning !== '') ||
-            ($phpunitEnv !== false && $phpunitEnv !== '') ||
-            class_exists(\PHPUnit\Framework\TestCase::class, false);
-
-        $shouldPause = $input->isInteractive() &&
-            !$isTestEnvironment &&
-            defined('STDIN') &&
-            is_resource(STDIN) &&
-            stream_isatty(STDIN);
-
-        if ($shouldPause) {
-            $line = fgets(STDIN);
-            // Consume the input even if empty (user just pressed Enter)
-            if ($line === false) {
-                // STDIN was closed, continue without blocking
-                return;
-            }
-        }
     }
 
     /**

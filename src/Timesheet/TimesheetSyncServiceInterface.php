@@ -29,7 +29,7 @@ interface TimesheetSyncServiceInterface
     ): ?TimesheetPushResult;
 
     /**
-     * Store an entry of Zebra locally.
+     * Store an entry of Zebra locally. An unsynced local timesheet with the same contents is linked to it.
      *
      * @param TimesheetInterface $remote The entry as Zebra returned it
      * @param TimesheetInterface|null $local The linked local timesheet, which is overwritten

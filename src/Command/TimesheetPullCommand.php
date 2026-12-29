@@ -247,8 +247,16 @@ class TimesheetPullCommand extends Command
                     continue;
                 }
 
-                $this->syncService->pullFromZebra($remote, $local);
+                $pulled = $this->syncService->pullFromZebra($remote, $local);
                 $counts['pulled']++;
+                if ($local?->individualAction === true && !$pulled->individualAction) {
+                    $io->warning(sprintf(
+                        'Timesheet %s was an individual action, but Zebra does not show the entry with ID %d as ' .
+                        'individual. Check the entry there.',
+                        $local->uuid,
+                        $remote->zebraId
+                    ));
+                }
                 if ($local !== null && $isLocalChanged) {
                     $io->writeln(sprintf(
                         '<comment>Replaced the local version of timesheet %s: %.2f hours, %s</comment>',
