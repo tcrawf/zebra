@@ -48,7 +48,10 @@ class RolesCommand extends Command
         } else {
             // Validate user ID is numeric
             if (!ctype_digit($userIdArg)) {
-                $io->error(sprintf("Invalid user ID: '%s'. User ID must be a number.", PlainText::format($userIdArg)));
+                $io->error(sprintf(
+                    "Invalid user ID: '%s'. User ID must be a number.",
+                    PlainText::removeControlSequences($userIdArg)
+                ));
                 return Command::FAILURE;
             }
 
@@ -67,7 +70,9 @@ class RolesCommand extends Command
         $roles = $user->roles;
 
         if (empty($roles)) {
-            $io->info(sprintf('User %s (ID: %d) has no roles.', PlainText::format($user->name), $userId));
+            $io->info(
+                sprintf('User %s (ID: %d) has no roles.', PlainText::removeControlSequences($user->name), $userId)
+            );
             return Command::SUCCESS;
         }
 

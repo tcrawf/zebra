@@ -87,7 +87,7 @@ class CreateCommand extends Command
         if ($activityIdentifier !== null) {
             $activity = $this->resolveActivity($activityIdentifier, $io);
             if ($activity === null) {
-                $io->error(PlainText::format("Activity '{$activityIdentifier}' not found"));
+                $io->error(PlainText::removeControlSequences("Activity '{$activityIdentifier}' not found"));
                 return Command::FAILURE;
             }
         }
@@ -99,7 +99,9 @@ class CreateCommand extends Command
             try {
                 $dueAt = Carbon::parse($dueStr);
             } catch (\Exception $e) {
-                $io->error(PlainText::format("Invalid due date format: {$dueStr}. Use ISO 8601 format."));
+                $io->error(
+                    PlainText::removeControlSequences("Invalid due date format: {$dueStr}. Use ISO 8601 format.")
+                );
                 return Command::FAILURE;
             }
         }
@@ -119,7 +121,9 @@ class CreateCommand extends Command
                     return Command::FAILURE;
                 }
             } catch (\ValueError $e) {
-                $io->error(PlainText::format("Invalid status '{$statusStr}'. Valid values: open, in-progress"));
+                $io->error(
+                    PlainText::removeControlSequences("Invalid status '{$statusStr}'. Valid values: open, in-progress")
+                );
                 return Command::FAILURE;
             }
         }
@@ -144,7 +148,7 @@ class CreateCommand extends Command
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . PlainText::format($e->getMessage()));
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }

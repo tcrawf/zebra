@@ -83,16 +83,19 @@ trait RoleResolutionTrait
         SymfonyStyle $io,
         ActivityInterface $activity
     ): RoleInterface {
-        $activityName = PlainText::format($activity->name);
         $lastUsedRole = $this->getFrameRepository()->getLastUsedRoleForActivity($activity);
         if ($lastUsedRole !== null) {
-            $io->info("Using last role for activity '{$activityName}': " . PlainText::format($lastUsedRole->name));
+            $io->info(PlainText::removeControlSequences(
+                "Using last role for activity '{$activity->name}': {$lastUsedRole->name}"
+            ));
             return $lastUsedRole;
         }
 
         $role = $this->getUserRepository()->getCurrentUserDefaultRole();
         if ($role !== null) {
-            $io->info("Using default role for activity '{$activityName}': " . PlainText::format($role->name));
+            $io->info(PlainText::removeControlSequences(
+                "Using default role for activity '{$activity->name}': {$role->name}"
+            ));
             return $role;
         }
 
@@ -103,7 +106,7 @@ trait RoleResolutionTrait
             'You have no default role, or you no longer have the configured one.'
         );
         $this->getConfigStorage()->set('user.defaultRole.id', $role->id);
-        $io->info('Default role set to: ' . PlainText::format($role->name));
+        $io->info('Default role set to: ' . PlainText::removeControlSequences($role->name));
 
         return $role;
     }

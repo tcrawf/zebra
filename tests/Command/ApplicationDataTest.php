@@ -69,6 +69,23 @@ class ApplicationDataTest extends TestCase
         $this->assertSame($content, file_get_contents($backups[0]));
     }
 
+    public function testAsksNothingIfTheInputIsTheNullDevice(): void
+    {
+        $content = (string) json_encode(['abcdef12' => self::OLD_FRAME]);
+        file_put_contents("$this->dataDir/frames.json", $content);
+
+        $process = proc_open(
+            [PHP_BINARY, dirname(__DIR__, 2) . '/bin/zebra', 'status'],
+            [['file', '/dev/null', 'r'], ['pipe', 'w'], ['redirect', 1]],
+            $pipes
+        );
+        $display = stream_get_contents($pipes[1]);
+
+        $this->assertSame(1, proc_close($process), $display);
+        $this->assertStringContainsString('zebra migrate-frames', $display);
+        $this->assertSame($content, file_get_contents("$this->dataDir/frames.json"));
+    }
+
     /**
      * @param array<string, mixed> $old
      */

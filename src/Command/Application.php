@@ -385,7 +385,13 @@ class Application extends SymfonyApplication
 
     public function run(?InputInterface $input = null, ?OutputInterface $output = null): int
     {
-        $input ??= new ArgvInput(NegativeIndexArgument::normalize($_SERVER['argv'] ?? []));
+        if ($input === null) {
+            $input = new ArgvInput(NegativeIndexArgument::normalize($_SERVER['argv'] ?? []));
+            // Nobody can answer a question if the input is /dev/null. Answers in a pipe or a file still work.
+            if (self::isStdinNullDevice()) {
+                $input->setInteractive(false);
+            }
+        }
 
         return parent::run($input, $output);
     }
@@ -453,7 +459,9 @@ class Application extends SymfonyApplication
                         $migratedCount = $migrationService->migrateFrames();
                         $io->success(sprintf('Successfully migrated %d frame(s).', $migratedCount));
                     } catch (\Exception $e) {
-                        $io->error(sprintf('Migration failed: %s', PlainText::format($e->getMessage())));
+                        $io->error(
+                            sprintf('Migration failed: %s', PlainText::removeControlSequences($e->getMessage()))
+                        );
                         return Command::FAILURE;
                     }
                 } else {
@@ -494,7 +502,9 @@ class Application extends SymfonyApplication
                         $migratedCount = $timesheetMigrationService->migrateTimesheets();
                         $io->success(sprintf('Successfully migrated %d timesheet(s).', $migratedCount));
                     } catch (\Exception $e) {
-                        $io->error(sprintf('Migration failed: %s', PlainText::format($e->getMessage())));
+                        $io->error(
+                            sprintf('Migration failed: %s', PlainText::removeControlSequences($e->getMessage()))
+                        );
                         return Command::FAILURE;
                     }
                 } else {
@@ -517,5 +527,17 @@ class Application extends SymfonyApplication
 
         // Continue with normal command execution
         return parent::doRun($input, $output);
+    }
+
+    private static function isStdinNullDevice(): bool
+    {
+        if (!defined('STDIN') || !is_resource(STDIN) || stream_isatty(STDIN)) {
+            return false;
+        }
+
+        $status = fstat(STDIN);
+
+        // The null device is a character device that is not a terminal
+        return $status !== false && ($status['mode'] & 0170000) === 0020000;
     }
 }

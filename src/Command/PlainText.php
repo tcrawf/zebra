@@ -15,6 +15,8 @@ final class PlainText
      * Remove control sequences and escape console markup, so that the text is shown literally.
      * Use it for every description, name, note, option value and exception message that is written
      * to the console as part of a formatted message, a table cell or a question.
+     * Message blocks of SymfonyStyle (error, success, warning, info, note) escape markup themselves and need
+     * removeControlSequences() instead.
      * JSON and CSV need OutputInterface::OUTPUT_RAW instead.
      */
     public static function format(?string $text): string

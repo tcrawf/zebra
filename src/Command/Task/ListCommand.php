@@ -73,9 +73,9 @@ class ListCommand extends Command
             try {
                 $status = TaskStatus::from($statusStr);
             } catch (\ValueError $e) {
-                $io->error(
-                    PlainText::format("Invalid status '{$statusStr}'. Valid values: open, in-progress, complete")
-                );
+                $io->error(PlainText::removeControlSequences(
+                    "Invalid status '{$statusStr}'. Valid values: open, in-progress, complete"
+                ));
                 return Command::FAILURE;
             }
         }

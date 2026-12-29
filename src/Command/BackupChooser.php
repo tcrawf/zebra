@@ -45,7 +45,7 @@ final class BackupChooser
         try {
             return $choices[$io->askQuestion($question)] ?? null;
         } catch (\Exception $e) {
-            $io->error('Failed to read input: ' . PlainText::format($e->getMessage()));
+            $io->error('Failed to read input: ' . PlainText::removeControlSequences($e->getMessage()));
             return null;
         }
     }

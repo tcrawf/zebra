@@ -238,7 +238,7 @@ class RestartCommand extends Command
             $selectedOption = $io->askQuestion($question);
             return $frameMap[$selectedOption] ?? null;
         } catch (\Exception $e) {
-            $io->error('Failed to read input: ' . PlainText::format($e->getMessage()));
+            $io->error('Failed to read input: ' . PlainText::removeControlSequences($e->getMessage()));
             return null;
         }
     }

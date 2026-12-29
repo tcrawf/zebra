@@ -41,7 +41,7 @@ class TimesheetListCommandTest extends TestCase
 
     public function testExecuteWithNoTimesheets(): void
     {
-        $date = Carbon::today();
+        $date = Carbon::today('Europe/Zurich');
         $this->timesheetRepository
             ->expects($this->once())
             ->method('getByDateRange')
@@ -61,7 +61,7 @@ class TimesheetListCommandTest extends TestCase
 
     public function testExecuteWithTimesheets(): void
     {
-        $date = Carbon::today();
+        $date = Carbon::today('Europe/Zurich');
         $uuid = Uuid::random();
         $role = new \Tcrawf\Zebra\Role\Role(1, null, 'Developer', 'Developer', 'employee', 'active');
         $timesheet = TimesheetFactory::create(
@@ -98,7 +98,7 @@ class TimesheetListCommandTest extends TestCase
 
     public function testExecuteWithDateOption(): void
     {
-        $date = Carbon::parse('2024-01-15');
+        $date = Carbon::parse('2024-01-15', 'Europe/Zurich');
         $this->timesheetRepository
             ->expects($this->once())
             ->method('getByDateRange')
@@ -117,7 +117,7 @@ class TimesheetListCommandTest extends TestCase
 
     public function testExecuteWithYesterdayOption(): void
     {
-        $yesterday = Carbon::yesterday();
+        $yesterday = Carbon::yesterday('Europe/Zurich');
         $this->timesheetRepository
             ->expects($this->once())
             ->method('getByDateRange')
@@ -248,8 +248,8 @@ class TimesheetListCommandTest extends TestCase
 
     public function testExecuteWithDateRangeAndTimesheets(): void
     {
-        $from = Carbon::parse('2024-01-15');
-        $to = Carbon::parse('2024-01-20');
+        $from = Carbon::parse('2024-01-15', 'Europe/Zurich');
+        $to = Carbon::parse('2024-01-20', 'Europe/Zurich');
         $uuid = Uuid::random();
         $role = new \Tcrawf\Zebra\Role\Role(1, null, 'Developer', 'Developer', 'employee', 'active');
         $timesheet = TimesheetFactory::create(
@@ -257,7 +257,7 @@ class TimesheetListCommandTest extends TestCase
             'Test Description',
             null,
             1.5,
-            Carbon::parse('2024-01-17'),
+            Carbon::parse('2024-01-17', 'Europe/Zurich'),
             $role,
             false,
             [],

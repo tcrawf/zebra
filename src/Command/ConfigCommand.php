@@ -39,7 +39,7 @@ class ConfigCommand extends Command
 
         $edit = $input->getOption('edit');
         if ($edit) {
-            return $this->editConfig($io);
+            return $this->editConfig($input, $io);
         }
 
         $key = $input->getArgument('key');
@@ -54,7 +54,7 @@ class ConfigCommand extends Command
             // Get value
             $configValue = $this->configStorage->get($key);
             if ($configValue === null) {
-                $io->warning(sprintf("Configuration key '%s' not found.", PlainText::format($key)));
+                $io->warning(sprintf("Configuration key '%s' not found.", PlainText::removeControlSequences($key)));
                 return Command::SUCCESS;
             }
 
@@ -89,7 +89,7 @@ class ConfigCommand extends Command
     /**
      * Edit a copy of the configuration in an editor and save it once it is valid.
      */
-    private function editConfig(SymfonyStyle $io): int
+    private function editConfig(InputInterface $input, SymfonyStyle $io): int
     {
         $flags = JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
         $originalContent = (string) json_encode((object) $this->configStorage->read(), $flags);
@@ -99,7 +99,7 @@ class ConfigCommand extends Command
             try {
                 $editedContent = $this->externalEditor->edit($content);
             } catch (EditorException $e) {
-                $io->error(PlainText::format($e->getMessage()));
+                $io->error(PlainText::removeControlSequences($e->getMessage()));
                 return Command::FAILURE;
             }
 
@@ -121,7 +121,7 @@ class ConfigCommand extends Command
                     : sprintf('Invalid JSON: %s. Nothing was saved.', json_last_error_msg())
             );
             // Giving up is the only choice if nobody can answer, or if the editor changes nothing
-            if ($editedContent === $content || !$io->confirm('Edit again?')) {
+            if ($editedContent === $content || !$io->confirm('Edit again?', $input->isInteractive())) {
                 return Command::FAILURE;
             }
             $content = $editedContent;

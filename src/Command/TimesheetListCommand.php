@@ -13,6 +13,7 @@ use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Trait\FormattingTrait;
+use Tcrawf\Zebra\Command\Trait\UnreadableFramesTrait;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Frame\FrameDuration;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
@@ -22,6 +23,7 @@ use Tcrawf\Zebra\Timesheet\TimesheetDateHelper;
 
 class TimesheetListCommand extends Command
 {
+    use UnreadableFramesTrait;
     use FormattingTrait;
 
     public function __construct(
@@ -124,6 +126,7 @@ class TimesheetListCommand extends Command
             $dayEnd,
             true // include partial frames
         );
+        $this->warnAboutUnreadableFrames($this->frameRepository, $output);
 
         // Filter to only completed frames with Zebra activities
         $zebraFrames = array_filter(

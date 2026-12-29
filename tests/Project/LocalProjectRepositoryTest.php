@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Tcrawf\Zebra\Activity\Activity;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\EntityKey\EntitySource;
+use Tcrawf\Zebra\Project\LocalProjectFileStorage;
 use Tcrawf\Zebra\Project\LocalProjectRepository;
 use Tcrawf\Zebra\Project\Project;
 use Tcrawf\Zebra\Project\ProjectStatus;
@@ -44,6 +45,20 @@ class LocalProjectRepositoryTest extends TestCase
         $property = $reflection->getProperty('projectCache');
         $property->setAccessible(true);
         $property->setValue(null, null);
+    }
+
+    public function testKeepsProjectsThatAnotherCommandSaved(): void
+    {
+        $own = $this->repository->create('Own', '');
+        $storage = new LocalProjectFileStorage('test-projects.json');
+        $other = ['id' => 'abcdef12', 'name' => 'Other', 'description' => '', 'status' => 1, 'activities' => []];
+        $storage->write($storage->read() + ['abcdef12' => $other]);
+
+        $this->repository->update($own->entityKey, 'Changed');
+        $this->assertSame(['Changed', 'Other'], array_column($storage->read(), 'name'));
+
+        $this->repository->delete($own->entityKey);
+        $this->assertSame(['abcdef12' => $other], $storage->read());
     }
 
     public function testCreate(): void

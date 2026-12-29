@@ -75,7 +75,7 @@ class RefreshCommand extends Command
             }
             return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->error('An unexpected error occurred: ' . PlainText::format($e->getMessage()));
+            $io->error('An unexpected error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }

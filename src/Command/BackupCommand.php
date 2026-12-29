@@ -38,7 +38,9 @@ class BackupCommand extends Command
         }
 
         if ($errors !== []) {
-            $io->error(array_map(PlainText::format(...), ['Not everything was backed up.', ...$errors]));
+            $io->error(
+                array_map(PlainText::removeControlSequences(...), ['Not everything was backed up.', ...$errors])
+            );
             return Command::FAILURE;
         }
 

@@ -66,9 +66,9 @@ class RestoreCommand extends Command
 
             $type = BackupType::tryFrom($typeName);
             if ($type === null) {
-                $io->error(
-                    sprintf('Invalid type "%s". Use --type=%s', PlainText::format($typeName), $this->listTypes())
-                );
+                $io->error(PlainText::removeControlSequences(
+                    sprintf('Invalid type "%s". Use --type=%s', $typeName, $this->listTypes())
+                ));
                 return Command::FAILURE;
             }
 
@@ -96,7 +96,7 @@ class RestoreCommand extends Command
             if ($backup->type !== $type) {
                 $io->error(sprintf(
                     'Backup filename "%s" does not match type "%s"',
-                    PlainText::format($backup->name),
+                    PlainText::removeControlSequences($backup->name),
                     $type->value
                 ));
                 return Command::FAILURE;
@@ -107,7 +107,7 @@ class RestoreCommand extends Command
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error(sprintf('Restore failed: %s', PlainText::format($e->getMessage())));
+            $io->error(sprintf('Restore failed: %s', PlainText::removeControlSequences($e->getMessage())));
             return Command::FAILURE;
         }
     }
@@ -163,7 +163,7 @@ class RestoreCommand extends Command
         $io->success(sprintf(
             '%s restored from backup: %s',
             ucfirst($type->label()),
-            PlainText::format($backup->name)
+            PlainText::removeControlSequences($backup->name)
         ));
 
         if ($links !== null) {
@@ -283,7 +283,7 @@ class RestoreCommand extends Command
         } catch (\Exception $e) {
             $io->warning(sprintf(
                 'The restore is completed, but the check for old data failed: %s',
-                PlainText::format($e->getMessage())
+                PlainText::removeControlSequences($e->getMessage())
             ));
         }
     }

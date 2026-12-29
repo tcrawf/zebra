@@ -116,7 +116,7 @@ class InstallCommand extends Command
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error(sprintf('Installation failed: %s', PlainText::format($e->getMessage())));
+            $io->error(sprintf('Installation failed: %s', PlainText::removeControlSequences($e->getMessage())));
             return Command::FAILURE;
         }
     }
@@ -534,7 +534,9 @@ class InstallCommand extends Command
             $io->success(sprintf('Bash autocompletion has been set up in %s', $shellConfigDisplay));
             $io->writeln('Reload your shell configuration with: source ' . $shellConfigDisplay);
         } catch (\Exception $e) {
-            $io->warning(sprintf('Could not set up autocompletion: %s', PlainText::format($e->getMessage())));
+            $io->warning(
+                sprintf('Could not set up autocompletion: %s', PlainText::removeControlSequences($e->getMessage()))
+            );
             $io->writeln('You can manually set it up by running:');
             $completionScriptDisplay = str_replace($homeDir, '~', $completionScriptPath);
             $io->writeln(sprintf('    %s completion bash > %s', $installedZebra, $completionScriptDisplay));

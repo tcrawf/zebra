@@ -90,11 +90,11 @@ class UserCommand extends Command
         // Fetch user by email
         $user = $this->userRepository->getByEmail($email);
         if ($user === null) {
-            $io->error(sprintf("User with email '%s' not found.", PlainText::format($email)));
+            $io->error(sprintf("User with email '%s' not found.", PlainText::removeControlSequences($email)));
             return Command::FAILURE;
         }
 
-        $io->info(sprintf('User found: %s (ID: %d)', PlainText::format($user->name), $user->id));
+        $io->info(sprintf('User found: %s (ID: %d)', PlainText::removeControlSequences($user->name), $user->id));
 
         // Get role from option or prompt
         $roleIdentifier = $input->getOption('role');
@@ -119,7 +119,7 @@ class UserCommand extends Command
         // Change the configuration only when everything is valid
         $this->configStorage->set('user.id', $user->id);
         $this->configStorage->set('user.defaultRole.id', $selectedRole->id);
-        $io->success(sprintf('Default role set to: %s', PlainText::format($selectedRole->name)));
+        $io->success(sprintf('Default role set to: %s', PlainText::removeControlSequences($selectedRole->name)));
 
         return Command::SUCCESS;
     }
@@ -129,7 +129,7 @@ class UserCommand extends Command
         // Several roles can have the same name, so the labels contain the ID
         $roles = [];
         foreach ($user->roles as $role) {
-            $roles[$this->describeRole($role)] = $role;
+            $roles[PlainText::format($this->describeRole($role))] = $role;
         }
 
         try {
@@ -191,13 +191,15 @@ class UserCommand extends Command
         }
 
         if ($matches === []) {
-            $io->error(sprintf("Role '%s' not found for this user.", PlainText::format($identifier)));
+            $io->error(sprintf("Role '%s' not found for this user.", PlainText::removeControlSequences($identifier)));
             return null;
         }
 
         $io->error([
-            sprintf("Several roles match '%s'. Use --role with one of these IDs:", PlainText::format($identifier)),
-            implode("\n", array_map($this->describeRole(...), $matches)),
+            PlainText::removeControlSequences(
+                "Several roles match '{$identifier}'. Use --role with one of these IDs:"
+            ),
+            PlainText::removeControlSequences(implode("\n", array_map($this->describeRole(...), $matches))),
         ]);
 
         return null;
@@ -207,7 +209,7 @@ class UserCommand extends Command
     {
         return sprintf(
             '%s (ID: %d)',
-            PlainText::format($role->fullName !== '' ? $role->fullName : $role->name),
+            $role->fullName !== '' ? $role->fullName : $role->name,
             $role->id
         );
     }

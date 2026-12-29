@@ -75,7 +75,7 @@ class DeleteBackupCommand extends Command
                 if (!preg_match('/^[1-9]\d{0,5}$/', $days)) {
                     $io->error(sprintf(
                         'Invalid value "%s" for --older-than. Use a number of days from 1 to 999999.',
-                        PlainText::format($days)
+                        PlainText::removeControlSequences($days)
                     ));
                     return Command::FAILURE;
                 }
@@ -104,11 +104,11 @@ class DeleteBackupCommand extends Command
             }
 
             $this->backups->delete($backup);
-            $io->success(sprintf('Backup deleted: %s', PlainText::format($backup->name)));
+            $io->success(sprintf('Backup deleted: %s', PlainText::removeControlSequences($backup->name)));
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error(sprintf('Delete failed: %s', PlainText::format($e->getMessage())));
+            $io->error(sprintf('Delete failed: %s', PlainText::removeControlSequences($e->getMessage())));
             return Command::FAILURE;
         }
     }
@@ -141,7 +141,7 @@ class DeleteBackupCommand extends Command
                 $this->backups->delete($backup);
             } catch (BackupException $e) {
                 $failedCount++;
-                $io->warning(PlainText::format($e->getMessage()));
+                $io->warning(PlainText::removeControlSequences($e->getMessage()));
             }
         }
 

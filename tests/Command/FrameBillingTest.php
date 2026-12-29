@@ -37,6 +37,7 @@ class FrameBillingTest extends TestCase
 {
     private const string DAY = '2026-03-10';
 
+    private InMemoryFileStorage $frameStorage;
     private FrameRepository $frames;
     private LocalTimesheetRepository $timesheets;
     private ReportService $reportService;
@@ -76,6 +77,7 @@ class FrameBillingTest extends TestCase
         $timesheetStorage = $this->createStub(TimesheetFileStorageFactoryInterface::class);
         $timesheetStorage->method('create')->willReturnCallback($getStorage);
 
+        $this->frameStorage = $getStorage('frames.json');
         $this->frames = new FrameRepository($frameStorage, $activities, $users);
         $this->timesheets = new LocalTimesheetRepository($timesheetStorage, $activities, $users);
         $this->reportService = new ReportService($this->projects, new TimezoneFormatter());
@@ -100,6 +102,18 @@ class FrameBillingTest extends TestCase
         $this->assertSame(3.0, $timesheet->time);
         $this->assertSame('AB-1 first AB-1 second', $timesheet->description);
         $this->assertCount(2, $timesheet->frameUuids);
+    }
+
+    public function testFramesWithDamagedDataAreReported(): void
+    {
+        $this->addFrame('09:00', '10:00', 'AB-1 first');
+        $damaged = $this->addFrame('10:00', '12:00', 'AB-1 second');
+        $data = $this->frameStorage->read();
+        unset($data[$damaged->uuid]['activity']);
+        $this->frameStorage->write($data);
+
+        $this->assertStringContainsString($damaged->uuid, $this->createTimesheets());
+        $this->assertSame(1.0, $this->getOnlyTimesheet()->time);
     }
 
     public function testAddedFrameMakesSyncedTimesheetNewerThanZebra(): void

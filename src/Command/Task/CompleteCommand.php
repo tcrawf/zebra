@@ -65,7 +65,7 @@ class CompleteCommand extends Command
         // Get existing task
         $task = $this->taskRepository->get($uuid);
         if ($task === null) {
-            $io->error(PlainText::format("Task with UUID '{$uuid}' not found"));
+            $io->error(PlainText::removeControlSequences("Task with UUID '{$uuid}' not found"));
             return Command::FAILURE;
         }
 
@@ -82,7 +82,9 @@ class CompleteCommand extends Command
             try {
                 $completedAt = Carbon::parse($atStr);
             } catch (\Exception $e) {
-                $io->error(PlainText::format("Invalid completion time format: {$atStr}. Use ISO 8601 format."));
+                $io->error(
+                    PlainText::removeControlSequences("Invalid completion time format: {$atStr}. Use ISO 8601 format.")
+                );
                 return Command::FAILURE;
             }
         }
@@ -111,7 +113,7 @@ class CompleteCommand extends Command
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . PlainText::format($e->getMessage()));
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }

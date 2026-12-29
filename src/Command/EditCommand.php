@@ -157,7 +157,7 @@ class EditCommand extends Command
             try {
                 $editedJson = $this->externalEditor->edit($text, $editor);
             } catch (EditorException $e) {
-                $io->error(PlainText::format($e->getMessage()));
+                $io->error(PlainText::removeControlSequences($e->getMessage()));
                 return Command::FAILURE;
             }
 
@@ -326,7 +326,7 @@ class EditCommand extends Command
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error(PlainText::format($e->getMessage()));
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }

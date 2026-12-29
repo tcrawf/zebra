@@ -69,10 +69,11 @@ class Frame implements FrameInterface
             // Repository returned null and no cache yet: materialize a
             // "Deleted Activity" placeholder once so subsequent accesses
             // (and toString output) keep working when the underlying
-            // activity has been removed.
+            // activity has been removed. The project ID is always the same, so that
+            // reports show these frames together.
     if ($this->activityRepository !== null) {
         $dummyProjectKey = match ($this->activityKey->source) {
-            EntitySource::Local => EntityKey::local(Uuid::random()),
+            EntitySource::Local => EntityKey::local(Uuid::fromHex('ffffffff')),
             EntitySource::Zebra => EntityKey::zebra(0),
         };
                 $this->activityCache = new Activity(
