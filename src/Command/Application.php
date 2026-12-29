@@ -6,6 +6,7 @@ namespace Tcrawf\Zebra\Command;
 
 use Symfony\Component\Console\Application as SymfonyApplication;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Question\ConfirmationQuestion;
@@ -368,6 +369,13 @@ class Application extends SymfonyApplication
                 $this->taskAutocompletion
             )
         );
+    }
+
+    public function run(?InputInterface $input = null, ?OutputInterface $output = null): int
+    {
+        $input ??= new ArgvInput(NegativeIndexArgument::normalize($_SERVER['argv'] ?? []));
+
+        return parent::run($input, $output);
     }
 
     /**

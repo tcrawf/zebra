@@ -23,6 +23,10 @@ putenv('HOME=' . $testHomeDir);
 $_ENV['HOME'] = $testHomeDir;
 $_SERVER['HOME'] = $testHomeDir;
 
+// Never open the developer's real editor. A test that needs an editor sets its own.
+putenv('VISUAL');
+putenv('EDITOR=/bin/true');
+
 // Suppress stty errors in test environment
 // Symfony Console's ChoiceQuestion uses stty to detect terminal capabilities
 // In non-interactive test environments, this can fail and produce error messages

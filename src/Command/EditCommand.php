@@ -16,6 +16,8 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Command\Autocompletion\FrameAutocompletion;
 use Tcrawf\Zebra\Command\Trait\ActivityResolutionTrait;
+use Tcrawf\Zebra\Editor\EditorException;
+use Tcrawf\Zebra\Editor\ExternalEditor;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Frame\FrameFactory;
@@ -30,7 +32,6 @@ use Tcrawf\Zebra\Uuid\Uuid;
 class EditCommand extends Command
 {
     use ActivityResolutionTrait;
-    use PhpUnitDetectionTrait;
 
     public function __construct(
         private readonly FrameRepositoryInterface $frameRepository,
@@ -38,7 +39,8 @@ class EditCommand extends Command
         private readonly ActivityRepositoryInterface $activityRepository,
         private readonly UserRepositoryInterface $userRepository,
         private readonly FrameAutocompletion $autocompletion,
-        private readonly ProjectRepositoryInterface $projectRepository
+        private readonly ProjectRepositoryInterface $projectRepository,
+        private readonly ExternalEditor $externalEditor = new ExternalEditor()
     ) {
         parent::__construct();
     }
@@ -128,14 +130,19 @@ class EditCommand extends Command
         $jsonTemplate = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
 
         // Open in editor with retry loop (Watson-style)
-        $editor = $this->getEditor($input);
+        $editor = $input->getOption('editor');
         $text = $jsonTemplate; // Start with original template
 
         while (true) {
-            $editedJson = $this->openInEditor($text, $editor);
+            try {
+                $editedJson = $this->externalEditor->edit($text, $editor);
+            } catch (EditorException $e) {
+                $io->error(PlainText::format($e->getMessage()));
+                return Command::FAILURE;
+            }
 
-            // User cancelled or made no changes
-            if ($editedJson === null || $editedJson === $text) {
+            // User made no changes
+            if ($editedJson === $text) {
                 $io->info('No changes made.');
                 return Command::SUCCESS;
             }
@@ -542,306 +549,6 @@ class EditCommand extends Command
         $isCurrent = $currentFrame !== null && $currentFrame->uuid === $frame->uuid;
 
         return ['frame' => $frame, 'isCurrent' => $isCurrent];
-    }
-
-    /**
-     * Validate and sanitize editor command to prevent command injection and path traversal.
-     *
-     * @param string $editor
-     * @return string|null Returns validated editor command or null if invalid
-     */
-    /**
-     * Validate editor command to prevent command injection and path traversal.
-     *
-     * Since we use proc_open() with array syntax, we bypass the shell entirely,
-     * so we only need to validate the path itself, not shell metacharacters.
-     *
-     * @param string $editor
-     * @return string|null Returns validated editor path or null if invalid
-     */
-    private function validateEditorCommand(string $editor): ?string
-    {
-        // Remove any whitespace
-        $editor = trim($editor);
-
-        // Empty string is invalid
-        if ($editor === '') {
-            return null;
-        }
-
-        // Prevent null bytes and invalid path characters
-        // Since we use array syntax with proc_open(), shell metacharacters won't execute,
-        // but we still reject them as invalid path characters
-        if (str_contains($editor, "\0") || str_contains($editor, ';') || str_contains($editor, ' ')) {
-            return null;
-        }
-
-        // Check if it's a simple executable name (no path separators)
-        $isSimpleName = !str_contains($editor, '/') && !str_contains($editor, '\\');
-
-        if ($isSimpleName) {
-            // Simple executable name - use basename() to ensure no path components
-            // and validate it contains only safe characters using ctype functions
-            $commandName = basename($editor);
-            if ($commandName === $editor && ctype_alnum(str_replace(['-', '_', '.'], '', $commandName))) {
-                return $editor;
-            }
-            return null;
-        }
-
-        // It's a path - must be absolute (start with / on Unix or drive letter on Windows)
-        // Relative paths are not allowed for security (prevents directory traversal)
-        $isAbsolute = str_starts_with($editor, '/')
-            || (PHP_OS_FAMILY === 'Windows' && preg_match('/^[A-Z]:/i', $editor));
-
-        if (!$isAbsolute) {
-            // Relative paths are not allowed - they could be used for directory traversal
-            return null;
-        }
-
-        // Resolve path to prevent directory traversal
-        // Use realpath() to resolve any .. components and normalize the path
-        $resolvedPath = realpath($editor);
-
-        if ($resolvedPath !== false) {
-            // Path exists and was resolved - use the resolved path
-            // This ensures any .. components are resolved
-            $editor = $resolvedPath;
-        } else {
-            // Path doesn't exist yet (e.g., test editor scripts)
-            // Manually resolve .. components to prevent directory traversal
-            $normalizedPath = $this->normalizePath($editor);
-            if ($normalizedPath === null || str_contains($normalizedPath, '..')) {
-                return null;
-            }
-            $editor = $normalizedPath;
-        }
-
-        // Final check: ensure resolved path doesn't contain ..
-        if (str_contains($editor, '..')) {
-            return null;
-        }
-
-        // Prevent protocol-like strings (multiple slashes at start on Unix)
-        if (PHP_OS_FAMILY !== 'Windows' && str_starts_with($editor, '//')) {
-            return null;
-        }
-
-        return $editor;
-    }
-
-    /**
-     * Normalize an absolute path by resolving .. and . components without requiring the path to exist.
-     * This prevents directory traversal attacks.
-     *
-     * @param string $path Must be an absolute path
-     * @return string|null Normalized path or null if invalid
-     */
-    private function normalizePath(string $path): ?string
-    {
-        // Normalize separators
-        $normalized = str_replace('\\', '/', $path);
-
-        // Extract Windows drive letter if present
-        $driveLetter = '';
-        if (PHP_OS_FAMILY === 'Windows' && preg_match('/^([A-Z]:)/i', $normalized, $matches)) {
-            $driveLetter = $matches[1];
-            $normalized = substr($normalized, 2); // Remove drive letter
-        }
-
-        // Split by directory separator
-        $components = explode('/', $normalized);
-        $parts = [];
-
-        foreach ($components as $component) {
-            if ($component === '' || $component === '.') {
-                // Skip empty components and current directory references
-                continue;
-            }
-
-            if ($component === '..') {
-                // Go up one directory
-                if (empty($parts)) {
-                    // Can't go above root - this is a traversal attempt
-                    return null;
-                }
-                // Remove last component (go up one level)
-                array_pop($parts);
-            } else {
-                $parts[] = $component;
-            }
-        }
-
-        // Reconstruct path
-        $result = implode('/', $parts);
-
-        // Restore absolute path prefix
-        if ($driveLetter !== '') {
-            $result = $driveLetter . '/' . $result;
-        } else {
-            $result = '/' . $result;
-        }
-
-        return $result;
-    }
-
-    /**
-     * Get the editor command to use.
-     *
-     * @param InputInterface $input
-     * @return string
-     */
-    private function getEditor(InputInterface $input): string
-    {
-        $editor = $input->getOption('editor');
-        if ($editor !== null) {
-            $validated = $this->validateEditorCommand($editor);
-            if ($validated !== null) {
-                return $validated;
-            }
-            // Invalid editor from option, fall through to defaults
-        }
-
-        // Try environment variables
-        $editor = getenv('VISUAL');
-        if ($editor !== false) {
-            $validated = $this->validateEditorCommand($editor);
-            if ($validated !== null) {
-                return $validated;
-            }
-        }
-
-        $editor = getenv('EDITOR');
-        if ($editor !== false) {
-            $validated = $this->validateEditorCommand($editor);
-            if ($validated !== null) {
-                return $validated;
-            }
-        }
-
-        // Default editors
-        if (PHP_OS_FAMILY === 'Windows') {
-            return 'notepad';
-        }
-
-        // Try common Unix editors
-        $editors = ['vim', 'nano', 'vi'];
-        foreach ($editors as $ed) {
-            $whichCommand = 'which ' . escapeshellarg($ed) . ' 2>/dev/null';
-            if (shell_exec($whichCommand) !== null) {
-                return $ed;
-            }
-        }
-
-        return 'vi'; // Fallback
-    }
-
-    /**
-     * Open content in editor and return edited content.
-     *
-     * @param string $content
-     * @param string $editor
-     * @return string|null
-     */
-    private function openInEditor(string $content, string $editor): ?string
-    {
-        // Validate editor command before use
-        $validatedEditor = $this->validateEditorCommand($editor);
-        if ($validatedEditor === null) {
-            return null;
-        }
-
-        // Check if we're running in a test environment
-        $isTestEnvironment = $this->isPhpUnitRunning();
-
-        // Check if we're in a non-interactive environment
-        $isStdinTty = function_exists('stream_isatty')
-            && defined('STDIN')
-            && is_resource(STDIN)
-            && stream_isatty(STDIN);
-
-        // Check if editor is likely a test script (non-interactive)
-        // Test scripts should NEVER be connected to real STDIN, even if STDIN is a TTY
-        $isTestScript = str_contains($validatedEditor, 'test')
-            || str_starts_with($validatedEditor, sys_get_temp_dir())
-            || str_contains($validatedEditor, 'zebra_test_editor');
-
-        // In test environments, only allow test scripts
-        if ($isTestEnvironment && !$isTestScript) {
-            return null;
-        }
-
-        // If STDIN is not a TTY and it's not a test script, don't open interactive editors
-        if (!$isStdinTty && !$isTestScript) {
-            return null;
-        }
-
-        // Create temp file with .json extension so nano can detect syntax highlighting
-        $tmpFile = sys_get_temp_dir() . '/zebra_edit_' . uniqid('', true) . '.json';
-        file_put_contents($tmpFile, $content);
-
-        // Open editor using proc_open for better control over process handling
-        // Use array syntax to prevent command injection
-        // ALWAYS redirect STDIN for test scripts to prevent hanging, even if STDIN is a TTY
-        // After the early return check above, if we're not a test script, STDIN must be a TTY (interactive)
-        if ($isTestScript) {
-            // Non-interactive: use pipes and redirect STDIN to null device
-            $nullDevice = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
-            $descriptorspec = [
-                0 => ['file', $nullDevice, 'r'], // Redirect STDIN to null device
-                1 => ['pipe', 'w'],              // Capture stdout
-                2 => ['pipe', 'w'],              // Capture stderr
-            ];
-        } else {
-            // Interactive: connect directly to terminal
-            $descriptorspec = [
-                0 => STDIN,   // stdin
-                1 => STDOUT,  // stdout
-                2 => STDERR,  // stderr
-            ];
-        }
-
-        // Use array syntax for proc_open - safer than string command
-        // Environment variables are inherited automatically, so TERM will be available if set
-        $process = @proc_open([$validatedEditor, $tmpFile], $descriptorspec, $pipes);
-
-        if (!is_resource($process)) {
-            unlink($tmpFile);
-            return null;
-        }
-
-        // Close any pipes we're not using (proc_open might create them)
-        // For non-interactive scripts, we need to read and close stdout/stderr pipes
-        foreach ($pipes as $pipe) {
-            if (is_resource($pipe)) {
-                // For test scripts, read any output to prevent blocking
-                // After the early return check above, if we're not a test script, STDIN must be a TTY (interactive)
-                if ($isTestScript) {
-                    stream_set_blocking($pipe, false);
-                    // Read any available data (non-blocking)
-                    while (!feof($pipe)) {
-                        $data = fread($pipe, 8192);
-                        if ($data === false || $data === '') {
-                            break;
-                        }
-                    }
-                }
-                fclose($pipe);
-            }
-        }
-
-        // Wait for the editor process to complete
-        $exitCode = proc_close($process);
-
-        if ($exitCode !== 0) {
-            unlink($tmpFile);
-            return null;
-        }
-
-        $editedContent = file_get_contents($tmpFile);
-        unlink($tmpFile);
-
-        return $editedContent;
     }
 
     /**

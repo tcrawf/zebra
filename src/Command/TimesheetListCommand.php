@@ -16,6 +16,7 @@ use Tcrawf\Zebra\Command\Trait\FormattingTrait;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Frame\FrameDuration;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
+use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetDateHelper;
 
@@ -222,7 +223,7 @@ class TimesheetListCommand extends Command
             $frameTimeFormatted = $this->calculateFrameTime($timesheet, $frames);
 
             // Extract issue keys from description (same pattern as frames)
-            $issueKeys = $this->extractIssueKeys($description);
+            $issueKeys = IssueKeyExtractor::extract($description);
             // Display issue keys one per line
             $issueKeyLines = empty($issueKeys) ? ['-'] : $issueKeys;
 
@@ -344,7 +345,7 @@ class TimesheetListCommand extends Command
     private function calculateFrameTime(\Tcrawf\Zebra\Timesheet\TimesheetInterface $timesheet, array $frames): string
     {
         // Extract issue keys from timesheet description
-        $timesheetIssueKeys = $this->extractIssueKeys($timesheet->description);
+        $timesheetIssueKeys = IssueKeyExtractor::extract($timesheet->description);
         sort($timesheetIssueKeys);
 
         // Filter to only completed frames with matching activity and issue keys
@@ -396,29 +397,6 @@ class TimesheetListCommand extends Command
         $totalHours = $totalSeconds / 3600;
 
         return sprintf('%.2f', $totalHours);
-    }
-
-    /**
-     * Extract issue keys from description.
-     * Issue keys have the format: 2-6 uppercase letters, hyphen, 1-5 digits (e.g., AA-1234, ABC-12345).
-     * Uses the same pattern as Frame::extractIssues().
-     *
-     * @param string $description The description to extract issue keys from
-     * @return array<string> Array of issue keys found in the description
-     */
-    private function extractIssueKeys(string $description): array
-    {
-        if (empty($description)) {
-            return [];
-        }
-
-        // Pattern: 2-6 uppercase letters, hyphen, 1-5 digits
-        $pattern = '/[A-Z]{2,6}-\d{1,5}/';
-        preg_match_all($pattern, $description, $matches);
-
-        // Return unique issue keys
-        // preg_match_all always populates $matches[0], even if empty
-        return array_values(array_unique($matches[0]));
     }
 
     /**

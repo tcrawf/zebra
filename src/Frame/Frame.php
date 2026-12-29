@@ -12,6 +12,7 @@ use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
 use Tcrawf\Zebra\EntityKey\EntitySource;
+use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
@@ -208,7 +209,7 @@ class Frame implements FrameInterface
         }
 
         // Extract issue keys from description
-        $this->issueKeys = $this->extractIssues($description);
+        $this->issueKeys = IssueKeyExtractor::extract($description);
 
         // Convert updatedAt to CarbonInterface, default to current time if null (normalize to UTC)
         $this->updatedAtValue = $updatedAt !== null
@@ -241,29 +242,6 @@ class Frame implements FrameInterface
         }
         return $timezoneFormatter->parseLocalToUtc($value);
     }
-
-    /**
-     * Extract issue keys from description.
-     * Issue keys have the format: 2-6 uppercase letters, hyphen, 1-5 digits (e.g., AA-1234, ABC-12345).
-     *
-     * @param string $description The description to extract issue keys from
-     * @return array Array of issue keys found in the description
-     */
-    private function extractIssues(string $description): array
-    {
-        if (empty($description)) {
-            return [];
-        }
-
-        // Pattern: 3-6 uppercase letters, hyphen, 1-5 digits
-        $pattern = '/[A-Z]{2,6}-\d{1,5}/';
-        preg_match_all($pattern, $description, $matches);
-
-        // Return unique issue keys
-        // preg_match_all always populates $matches[0], even if empty
-        return array_values(array_unique($matches[0]));
-    }
-
 
     public function getStartTimestamp(): int
     {

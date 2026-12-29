@@ -23,6 +23,7 @@ use Tcrawf\Zebra\Exception\FrameAlreadyStartedException;
 use Tcrawf\Zebra\Exception\InvalidTimeException;
 use Tcrawf\Zebra\Frame\FrameFormatter;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
+use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Track\TrackInterface;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
@@ -115,7 +116,7 @@ class StartCommand extends Command
         // If no activity found, try to find last activity for issue keys in description
         $activity = null;
         if ($activityIdentifier === null) {
-            $issueKeys = $this->extractIssueKeys($description ?? '');
+            $issueKeys = IssueKeyExtractor::extract($description ?? '');
             if (!empty($issueKeys)) {
                 $activity = $this->frameRepository->getLastActivityForIssueKeys($issueKeys);
                 if ($activity !== null) {
@@ -239,29 +240,6 @@ class StartCommand extends Command
     protected function getConfigStorage(): ConfigFileStorageInterface
     {
         return $this->configStorage;
-    }
-
-    /**
-     * Extract issue keys from description.
-     * Issue keys have the format: 2-6 uppercase letters, hyphen, 1-5 digits (e.g., AA-1234, ABC-12345).
-     * Uses the same pattern as Frame::extractIssues().
-     *
-     * @param string $description The description to extract issue keys from
-     * @return array<string> Array of issue keys found in the description
-     */
-    private function extractIssueKeys(string $description): array
-    {
-        if (empty($description)) {
-            return [];
-        }
-
-        // Pattern: 2-6 uppercase letters, hyphen, 1-5 digits
-        $pattern = '/[A-Z]{2,6}-\d{1,5}/';
-        preg_match_all($pattern, $description, $matches);
-
-        // Return unique issue keys
-        // preg_match_all always populates $matches[0], even if empty
-        return array_values(array_unique($matches[0]));
     }
 
     public function complete(CompletionInput $input, CompletionSuggestions $suggestions): void

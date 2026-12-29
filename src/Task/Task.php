@@ -7,6 +7,7 @@ namespace Tcrawf\Zebra\Task;
 use Carbon\CarbonInterface;
 use InvalidArgumentException;
 use Tcrawf\Zebra\Activity\ActivityInterface;
+use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\Uuid\UuidInterface;
 
@@ -87,7 +88,7 @@ class Task implements TaskInterface
 
         // Extract issue tags from summary if not explicitly provided
         if (empty($issueTags)) {
-            $this->issueTags = $this->extractIssueTags($summary);
+            $this->issueTags = IssueKeyExtractor::extract($summary);
         } else {
             $this->issueTags = $issueTags;
         }
@@ -117,28 +118,6 @@ class Task implements TaskInterface
             $timezoneFormatter = new TimezoneFormatter();
         }
         return $timezoneFormatter->parseLocalToUtc($value);
-    }
-
-    /**
-     * Extract issue tags from summary.
-     * Issue tags have the format: 2-6 uppercase letters, hyphen, 1-5 digits (e.g., AA-1234, ABC-12345).
-     *
-     * @param string $summary The summary to extract issue tags from
-     * @return array Array of issue tags found in the summary
-     */
-    private function extractIssueTags(string $summary): array
-    {
-        if (empty($summary)) {
-            return [];
-        }
-
-        // Pattern: 2-6 uppercase letters, hyphen, 1-5 digits
-        $pattern = '/[A-Z]{2,6}-\d{1,5}/';
-        preg_match_all($pattern, $summary, $matches);
-
-        // Return unique issue tags
-        // preg_match_all always populates $matches[0], even if empty
-        return array_values(array_unique($matches[0]));
     }
 
     public function getCreatedAtTimestamp(): int

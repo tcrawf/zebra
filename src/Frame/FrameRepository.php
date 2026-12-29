@@ -12,6 +12,7 @@ use Tcrawf\Zebra\Activity\ActivityInterface;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Exception\FrameUuidCollisionException;
+use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
@@ -409,9 +410,7 @@ class FrameRepository implements FrameRepositoryInterface
             return [];
         }
 
-        preg_match_all('/[A-Z]{2,6}-\d{1,5}/', $description, $matches);
-
-        return array_values(array_unique($matches[0]));
+        return IssueKeyExtractor::extract($description);
     }
 
     /**
