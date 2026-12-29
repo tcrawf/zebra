@@ -1169,7 +1169,7 @@ class LocalActivityRepositoryTest extends TestCase
             ->method('updateActivities')
             ->with($projectEntityKey, $this->callback(function ($activities) {
                 return count($activities) === 1
-                    && $activities[0]->alias === '';
+                    && $activities[0]->alias === null;
             }))
             ->willReturnCallback(function ($key, $activities) use ($project) {
                 return new Project(
@@ -1184,7 +1184,7 @@ class LocalActivityRepositoryTest extends TestCase
         $result = $this->repository->update($activityUuid, null, null, '');
 
         $this->assertNotNull($result);
-        $this->assertEquals('', $result->alias);
+        $this->assertNull($result->alias);
     }
 
     public function testUpdateThrowsExceptionWhenActivityNotFound(): void

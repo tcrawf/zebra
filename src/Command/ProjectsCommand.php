@@ -18,6 +18,7 @@ use Tcrawf\Zebra\Command\Autocompletion\LocalProjectAutocompletion;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Project\ProjectInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
+use Tcrawf\Zebra\Project\ProjectResolver;
 use Tcrawf\Zebra\Project\ProjectStatus;
 
 class ProjectsCommand extends Command
@@ -97,7 +98,7 @@ class ProjectsCommand extends Command
 
         foreach ($projects as $project) {
             $projectId = $project->entityKey->toString();
-            $displayName = sprintf('%s (%s)', $project->name, $projectId);
+            $displayName = sprintf('%s (%s)', PlainText::format($project->name), $projectId);
             $io->writeln($displayName);
         }
 
@@ -132,19 +133,19 @@ class ProjectsCommand extends Command
             $project = $this->projectRepository->create($name, $description, $status);
 
             $io->success('Project created successfully.');
-            $io->writeln(sprintf('Name: %s', $project->name));
+            $io->writeln(sprintf('Name: %s', PlainText::format($project->name)));
             if ($project->description !== '') {
-                $io->writeln(sprintf('Description: %s', $project->description));
+                $io->writeln(sprintf('Description: %s', PlainText::format($project->description)));
             }
             $statusLabel = $project->status === 1 ? 'active' : 'inactive';
             $io->writeln(sprintf('Status: %s', $statusLabel));
 
             return Command::SUCCESS;
         } catch (InvalidArgumentException $e) {
-            $io->error($e->getMessage());
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }
@@ -169,7 +170,10 @@ class ProjectsCommand extends Command
             return 2;
         }
 
-        $io->error("Invalid status '{$statusStr}'. Status must be 0 (inactive), 1 (active), or 2 (other).");
+        $io->error(sprintf(
+            "Invalid status '%s'. Status must be 0 (inactive), 1 (active), or 2 (other).",
+            PlainText::removeControlSequences($statusStr)
+        ));
         return null;
     }
 
@@ -186,13 +190,19 @@ class ProjectsCommand extends Command
 
         $project = $this->resolveProject($projectIdentifier, $io);
         if ($project === null) {
-            $io->error("Project '{$projectIdentifier}' not found or is not a local project.");
+            $io->error(sprintf(
+                "Project '%s' not found or is not a local project.",
+                PlainText::removeControlSequences($projectIdentifier)
+            ));
             return Command::FAILURE;
         }
 
         // Only allow editing local projects
         if ($project->entityKey->source !== EntitySource::Local) {
-            $io->error("Cannot edit project '{$project->name}': only local projects can be edited.");
+            $io->error(sprintf(
+                "Cannot edit project '%s': only local projects can be edited.",
+                PlainText::removeControlSequences($project->name)
+            ));
             return Command::FAILURE;
         }
 
@@ -203,12 +213,21 @@ class ProjectsCommand extends Command
 
         // If no options provided, prompt interactively for values
         if ($name === null && $description === null && $statusStr === null) {
-            $io->writeln(sprintf('Editing project: %s (%s)', $project->name, $project->entityKey->toString()));
+            if (!$input->isInteractive()) {
+                $io->error('Nothing to change. Use --name, --description or --status.');
+                return Command::FAILURE;
+            }
+
+            $io->writeln(sprintf(
+                'Editing project: %s (%s)',
+                PlainText::format($project->name),
+                $project->entityKey->toString()
+            ));
             $io->writeln('');
 
             // Prompt for name
             $nameQuestion = new Question(
-                sprintf('Project name [%s]: ', $project->name),
+                sprintf('Project name [%s]: ', PlainText::format($project->name)),
                 $project->name
             );
             $name = $io->askQuestion($nameQuestion);
@@ -218,7 +237,7 @@ class ProjectsCommand extends Command
 
             // Prompt for description
             $descriptionQuestion = new Question(
-                sprintf('Description [%s]: ', $project->description ?: '(empty)'),
+                sprintf('Description [%s]: ', PlainText::format($project->description) ?: '(empty)'),
                 $project->description
             );
             $description = $io->askQuestion($descriptionQuestion);
@@ -258,9 +277,9 @@ class ProjectsCommand extends Command
             );
 
             $io->success('Project updated successfully.');
-            $io->writeln(sprintf('Name: %s', $updatedProject->name));
+            $io->writeln(sprintf('Name: %s', PlainText::format($updatedProject->name)));
             if ($updatedProject->description !== '') {
-                $io->writeln(sprintf('Description: %s', $updatedProject->description));
+                $io->writeln(sprintf('Description: %s', PlainText::format($updatedProject->description)));
             }
             $statusLabel = $updatedProject->status === 1
                 ? 'active'
@@ -269,10 +288,10 @@ class ProjectsCommand extends Command
 
             return Command::SUCCESS;
         } catch (InvalidArgumentException $e) {
-            $io->error($e->getMessage());
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         } catch (\Exception $e) {
-            $io->error('An error occurred: ' . $e->getMessage());
+            $io->error('An error occurred: ' . PlainText::removeControlSequences($e->getMessage()));
             return Command::FAILURE;
         }
     }
@@ -313,20 +332,26 @@ class ProjectsCommand extends Command
 
         // If exact match found, return it
         foreach ($localProjects as $project) {
-            if (strcasecmp(trim($project->name), trim($identifier)) === 0) {
+            if (ProjectResolver::isSameName($project->name, $identifier)) {
                 return $project;
             }
         }
 
-        // If multiple matches, return the first one (they're already sorted)
         if (count($localProjects) === 1) {
             return reset($localProjects);
         }
 
         // Multiple matches - show error with suggestions
-        $io->error("Multiple local projects found matching '{$identifier}':");
+        $io->error(sprintf(
+            "Multiple local projects found matching '%s':",
+            PlainText::removeControlSequences($identifier)
+        ));
         foreach ($localProjects as $project) {
-            $io->writeln(sprintf('  - %s (%s)', $project->name, $project->entityKey->toString()));
+            $io->writeln(sprintf(
+                '  - %s (%s)',
+                PlainText::format($project->name),
+                $project->entityKey->toString()
+            ));
         }
         $io->writeln('Please specify the exact project name or UUID.');
 

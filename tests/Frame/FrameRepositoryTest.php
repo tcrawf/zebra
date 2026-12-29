@@ -498,7 +498,7 @@ class FrameRepositoryTest extends RepositoryTestCase
                 $uuid2->getHex() => $frame2->toArray()
             ]);
 
-        $frames = $this->repository->filter(projectIds: [100]);
+        $frames = $this->repository->filter(projectKeys: [EntityKey::zebra(100)]);
 
         $this->assertCount(1, $frames);
         $this->assertEquals($uuid1->getHex(), $frames[0]->uuid);
@@ -1307,7 +1307,7 @@ class FrameRepositoryTest extends RepositoryTestCase
                 $uuid2->getHex() => $frame2->toArray()
             ]);
 
-        $frames = $this->repository->filter(ignoreProjectIds: [100]);
+        $frames = $this->repository->filter(ignoreProjectKeys: [EntityKey::zebra(100)]);
 
         $this->assertCount(1, $frames);
         $this->assertEquals($uuid2->getHex(), $frames[0]->uuid);

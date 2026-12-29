@@ -11,6 +11,8 @@ use Carbon\CarbonInterface;
  */
 interface ReportServiceInterface
 {
+    public const string CSV_HEADER_BY_ISSUE_KEY = 'from,to,issue_key,activity,time';
+
     /**
      * Generate a report of time spent grouped by project and activity.
      *

@@ -11,7 +11,9 @@ use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Tester\CommandTester;
 use Tcrawf\Zebra\Command\ReportCommand;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
+use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Report\ReportServiceInterface;
+use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 
 class ReportCommandTest extends TestCase
 {
@@ -24,7 +26,12 @@ class ReportCommandTest extends TestCase
     {
         $this->frameRepository = $this->createMock(FrameRepositoryInterface::class);
         $this->reportService = $this->createMock(ReportServiceInterface::class);
-        $this->command = new ReportCommand($this->frameRepository, $this->reportService);
+        $this->command = new ReportCommand(
+            $this->frameRepository,
+            $this->reportService,
+            new TimezoneFormatter(),
+            $this->createStub(ProjectRepositoryInterface::class)
+        );
 
         $application = new Application();
         $application->add($this->command);
@@ -121,9 +128,9 @@ class ReportCommandTest extends TestCase
             ->expects($this->once())
             ->method('filter')
             ->with(
-                null, // projectIds - parseIntArray returns null for empty arrays
+                [], // no projects
                 [],
-                null, // ignoreProjectIds - parseIntArray returns null for empty arrays
+                [], // no ignored projects
                 [],
                 $this->isInstanceOf(Carbon::class),
                 $this->isInstanceOf(Carbon::class),

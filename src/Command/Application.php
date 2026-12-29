@@ -251,7 +251,14 @@ class Application extends SymfonyApplication
             new RemoveCommand($this->frameRepository, $this->frameAutocompletion, $this->timesheetRepository)
         );
         $this->addCommand(new ConfigCommand($this->configStorage));
-        $this->addCommand(new ReportCommand($this->frameRepository, $this->reportService));
+        $this->addCommand(
+            new ReportCommand(
+                $this->frameRepository,
+                $this->reportService,
+                $this->timezoneFormatter,
+                $this->projectRepository
+            )
+        );
         $this->addCommand(
             new AggregateCommand(
                 $this->frameRepository,

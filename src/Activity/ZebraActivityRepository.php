@@ -127,11 +127,11 @@ class ZebraActivityRepository implements ZebraActivityRepositoryInterface
     {
         $activities = $this->all($activeOnly);
         $matches = [];
-        $searchLower = strtolower($search);
+        $searchLower = mb_strtolower($search);
 
         foreach ($activities as $activity) {
-            $nameLower = strtolower($activity->name);
-            $aliasLower = $activity->alias !== null ? strtolower($activity->alias) : '';
+            $nameLower = mb_strtolower($activity->name);
+            $aliasLower = $activity->alias !== null ? mb_strtolower($activity->alias) : '';
 
             // Match by name or alias (case-insensitive contains)
             if (str_contains($nameLower, $searchLower) || str_contains($aliasLower, $searchLower)) {
@@ -153,11 +153,11 @@ class ZebraActivityRepository implements ZebraActivityRepositoryInterface
     {
         $activities = $this->all(true);
         $matches = [];
-        $searchLower = strtolower($search);
+        $searchLower = mb_strtolower($search);
 
         foreach ($activities as $activity) {
             if ($activity->alias !== null) {
-                $aliasLower = strtolower($activity->alias);
+                $aliasLower = mb_strtolower($activity->alias);
                 // Match by alias only (case-insensitive contains)
                 if (str_contains($aliasLower, $searchLower)) {
                     $matches[] = $activity;

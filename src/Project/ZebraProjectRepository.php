@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Project;
 
+use InvalidArgumentException;
 use Tcrawf\Zebra\Activity\Activity;
 use Tcrawf\Zebra\Activity\ActivityInterface;
 use Tcrawf\Zebra\Cache\CacheFileStorageFactoryInterface;
+use Tcrawf\Zebra\Client\ZebraApiException;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
 use Tcrawf\Zebra\EntityKey\EntitySource;
+use TypeError;
 
 /**
  * Repository for storing and retrieving Zebra projects.
@@ -53,10 +56,7 @@ class ZebraProjectRepository implements ZebraProjectRepositoryInterface
         $projects = $this->loadFromCache();
         if (empty($projects)) {
             // Fetch all projects (API always fetches all, regardless of status)
-            $data = $this->apiService->fetchAll();
-            $this->saveToCache($data);
-            // After saving, populate static cache directly from the data we just saved
-            $projects = $this->populateStaticCacheFromData($data);
+            $projects = $this->store($this->apiService->fetchAll());
         }
 
         // If empty array provided, return all projects (no filtering)
@@ -107,12 +107,12 @@ class ZebraProjectRepository implements ZebraProjectRepositoryInterface
     public function getByNameLike(string $name): array
     {
         $projects = $this->all();
-        $nameLower = strtolower($name);
+        $nameLower = mb_strtolower($name);
         $startsWithMatches = [];
         $containsMatches = [];
 
         foreach ($projects as $project) {
-            $projectNameLower = trim(strtolower($project->name));
+            $projectNameLower = trim(mb_strtolower($project->name));
 
             // Prioritize "starts with" matches
             if (str_starts_with($projectNameLower, $nameLower)) {
@@ -188,10 +188,7 @@ class ZebraProjectRepository implements ZebraProjectRepositoryInterface
      */
     public function updateFromApi(): void
     {
-        $data = $this->apiService->fetchAll();
-        $this->saveToCache($data);
-        // Populate static cache directly from the data we just fetched
-        $this->populateStaticCacheFromData($data);
+        $this->store($this->apiService->fetchAll());
     }
 
     /**
@@ -199,12 +196,11 @@ class ZebraProjectRepository implements ZebraProjectRepositoryInterface
      * Writes the provided data to cache and updates static cache without fetching from API.
      *
      * @param array<int, array<string, mixed>> $data
+     * @throws ZebraApiException If the data is not usable. The cache is left unchanged.
      */
     public function refreshFromData(array $data): void
     {
-        $this->saveToCache($data);
-        // Populate static cache directly from the data we just provided
-        $this->populateStaticCacheFromData($data);
+        $this->store($data);
     }
 
     /**
@@ -250,63 +246,90 @@ class ZebraProjectRepository implements ZebraProjectRepositoryInterface
             return [];
         }
 
-        // Load from file and populate static cache
-        $projects = array_map(function ($projectData) {
-            return $this->createProjectFromArray($projectData);
-        }, $data);
-
-        // Populate static cache indexed by ID (for Zebra source, use int ID)
-        $cacheById = [];
-        foreach ($projects as $project) {
-            if ($project->entityKey->source === EntitySource::Zebra && is_int($project->entityKey->id)) {
-                $cacheById[$project->entityKey->id] = $project;
-            }
+        try {
+            $projects = $this->createProjectsFromData($data);
+        } catch (ZebraApiException $e) {
+            // A damaged cache can simply be fetched again
+            $this->setStaticCache([]);
+            return [];
         }
-        $this->setStaticCache($cacheById);
+
+        $this->populateStaticCache($projects);
 
         return $projects;
     }
 
     /**
-     * Save projects to cached JSON file.
-     *
-     * @param array<int, array<string, mixed>> $data
-     */
-    private function saveToCache(array $data): void
-    {
-        // Convert integer keys to string keys for write() method
-        $jsonData = [];
-        foreach ($data as $key => $projectData) {
-            $jsonData[(string) $key] = $projectData;
-        }
-
-        $cacheStorage = $this->cacheStorageFactory->create($this->cacheFilename);
-        $cacheStorage->write($jsonData);
-    }
-
-    /**
-     * Populate static cache from API data and return projects array.
+     * Replace the cached projects with data from the API.
+     * Everything is checked before the cache file is written, so that unusable data never replaces usable data.
      *
      * @param array<int, array<string, mixed>> $data
      * @return array<ProjectInterface>
+     * @throws ZebraApiException If the data is not usable
      */
-    private function populateStaticCacheFromData(array $data): array
+    private function store(array $data): array
     {
-        // Load from data and populate static cache
-        $projects = array_map(function ($projectData) {
-            return $this->createProjectFromArray($projectData);
-        }, $data);
+        $projects = $this->createProjectsFromData($data);
 
-        // Populate static cache indexed by ID (for Zebra source, use int ID)
+        $cacheStorage = $this->cacheStorageFactory->create($this->cacheFilename);
+        if ($data === [] && $cacheStorage->read() !== []) {
+            throw new ZebraApiException('Zebra returned no projects at all. The saved projects were kept.');
+        }
+
+        $cacheStorage->write($data);
+        $this->populateStaticCache($projects);
+
+        return $projects;
+    }
+
+    /**
+     * @param array<ProjectInterface> $projects
+     */
+    private function populateStaticCache(array $projects): void
+    {
         $cacheById = [];
         foreach ($projects as $project) {
-            if ($project->entityKey->source === EntitySource::Zebra && is_int($project->entityKey->id)) {
+            if (is_int($project->entityKey->id)) {
                 $cacheById[$project->entityKey->id] = $project;
             }
         }
         $this->setStaticCache($cacheById);
+    }
+
+    /**
+     * @param array<array-key, mixed> $data
+     * @return array<ProjectInterface>
+     * @throws ZebraApiException If an entry is not a valid project
+     */
+    private function createProjectsFromData(array $data): array
+    {
+        $projects = [];
+        foreach ($data as $key => $projectData) {
+            try {
+                $projects[$key] = $this->createProjectFromArray($projectData);
+            } catch (InvalidArgumentException | TypeError $e) {
+                throw new ZebraApiException(
+                    sprintf('The data of project %s from Zebra is not usable: %s', $key, $e->getMessage()),
+                    0,
+                    $e
+                );
+            }
+        }
 
         return $projects;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param array<string> $keys
+     */
+    private function requireKeys(array $data, array $keys): void
+    {
+        foreach ($keys as $key) {
+            if (!isset($data[$key])) {
+                throw new InvalidArgumentException(sprintf('"%s" is missing', $key));
+            }
+        }
     }
 
     /**
@@ -317,6 +340,8 @@ class ZebraProjectRepository implements ZebraProjectRepositoryInterface
      */
     private function createProjectFromArray(array $data): ProjectInterface
     {
+        $this->requireKeys($data, ['id', 'name', 'status']);
+
         // Create EntityKey with Zebra source for project
         $projectEntityKey = EntityKey::zebra($data['id']);
 
@@ -344,6 +369,8 @@ class ZebraProjectRepository implements ZebraProjectRepositoryInterface
      */
     private function createActivityFromArray(array $activityData, EntityKey $projectEntityKey): ActivityInterface
     {
+        $this->requireKeys($activityData, ['id', 'name']);
+
         // Create EntityKey with Zebra source for activity
         $activityEntityKey = EntityKey::zebra($activityData['id']);
 

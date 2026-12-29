@@ -12,41 +12,6 @@ use Symfony\Component\Console\Input\InputInterface;
 trait CommandInputParserTrait
 {
     /**
-     * Parse array of integers from option.
-     *
-     * @param array<string> $values
-     * @return array<int>|null
-     */
-    private function parseIntArray(array $values): ?array
-    {
-        if (empty($values)) {
-            return null;
-        }
-
-        return array_map('intval', $values);
-    }
-
-    /**
-     * Determine if current frame should be included.
-     *
-     * @param InputInterface $input
-     * @return bool
-     */
-    private function shouldIncludeCurrent(InputInterface $input): bool
-    {
-        if ($input->getOption('current')) {
-            return true;
-        }
-
-        if ($input->getOption('no-current')) {
-            return false;
-        }
-
-        // Default: don't include current frame
-        return false;
-    }
-
-    /**
      * Determine if order should be reversed.
      *
      * @param InputInterface $input

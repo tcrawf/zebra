@@ -89,12 +89,12 @@ class LocalProjectRepository implements LocalProjectRepositoryInterface
     public function getByNameLike(string $name): array
     {
         $projects = $this->all();
-        $nameLower = strtolower($name);
+        $nameLower = mb_strtolower($name);
         $startsWithMatches = [];
         $containsMatches = [];
 
         foreach ($projects as $project) {
-            $projectNameLower = trim(strtolower($project->name));
+            $projectNameLower = trim(mb_strtolower($project->name));
 
             // Prioritize "starts with" matches
             if (str_starts_with($projectNameLower, $nameLower)) {
