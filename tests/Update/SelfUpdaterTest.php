@@ -13,6 +13,7 @@ use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Tcrawf\Zebra\Update\Distribution;
 use Tcrawf\Zebra\Update\Release;
 use Tcrawf\Zebra\Update\SelfUpdater;
 
@@ -204,6 +205,39 @@ class SelfUpdaterTest extends TestCase
         $this->updater()->update($this->release(), $this->pharPath);
     }
 
+    public function testStandaloneExecutableIsLookedUpByPlatform(): void
+    {
+        $url = str_replace('zebra.phar', 'zebra-linux-x86_64', self::DOWNLOAD_URL);
+        $release = $this->standaloneUpdater($this->releaseResponse([
+            ['name' => 'zebra.phar', 'browser_download_url' => self::DOWNLOAD_URL],
+            ['name' => 'zebra-linux-x86_64', 'browser_download_url' => $url],
+        ]))->getLatestRelease();
+
+        $this->assertSame($url, $release->downloadUrl);
+    }
+
+    public function testStandaloneExecutableIsStartedWithoutPhp(): void
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->markTestSkipped('Needs a shell script as executable.');
+        }
+        $executable = "#!/bin/sh\necho 'zebra 9.9.9'\n";
+        $release = new Release('9.9.9', 'x', self::DOWNLOAD_URL, hash('sha256', $executable));
+
+        $this->standaloneUpdater(new Response(200, [], $executable))->update($release, $this->pharPath);
+
+        $this->assertSame($executable, file_get_contents($this->pharPath));
+        $this->assertSame(0750, fileperms($this->pharPath) & 0777);
+        $this->assertOnlyPharInDirectory();
+    }
+
+    public function testStandaloneExecutableIsNotReplacedByPhar(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('has no zebra-linux-x86_64');
+        $this->standaloneUpdater()->update(new Release('9.9.9', 'x'), $this->pharPath);
+    }
+
     private function release(): Release
     {
         return new Release('9.9.9', 'x', self::DOWNLOAD_URL, hash('sha256', self::NEW_PHAR));
@@ -219,10 +253,20 @@ class SelfUpdaterTest extends TestCase
 
     private function updater(Response|ConnectException ...$answers): SelfUpdater
     {
+        return new SelfUpdater($this->client(...$answers));
+    }
+
+    private function standaloneUpdater(Response|ConnectException ...$answers): SelfUpdater
+    {
+        return new SelfUpdater($this->client(...$answers), Distribution::detect('micro', 'Linux', 'x86_64'));
+    }
+
+    private function client(Response|ConnectException ...$answers): Client
+    {
         $stack = HandlerStack::create(new MockHandler(array_values($answers)));
         $stack->push(Middleware::history($this->history));
 
-        return new SelfUpdater(new Client(['handler' => $stack]));
+        return new Client(['handler' => $stack]);
     }
 
     private function assertOnlyPharInDirectory(): void

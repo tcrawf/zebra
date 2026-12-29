@@ -25,17 +25,44 @@ Pull requests are welcome!
 - **User Management**: Initialize and manage user information and roles
 - **Configuration**: Manage application settings via CLI or config file
 - **Autocompletion**: Shell autocompletion support for commands
-- **PHAR Support**: Can be built as a standalone PHAR executable
+- **Standalone Executables**: Runs without PHP on Linux, macOS and Windows; also available as PHAR
 
 ## Requirements
 
-- PHP 8.4 or higher
-- Composer
 - Zebra API token (for synchronization with the Zebra API)
+- PHP 8.4 or higher, except for the [standalone executables](#standalone-executable-no-php-needed)
+- Composer, only to run or build Zebra from source
 
 The development dependencies also require the PCOV extension (see [Testing](#testing)). Without it, add `--ignore-platform-req=ext-pcov` to the Composer commands below.
 
 ## Installation
+
+### Standalone Executable (no PHP needed)
+
+Every [release](https://github.com/tcrawf/zebra/releases/latest) contains these files:
+
+| File | For |
+|---|---|
+| `zebra-linux-x86_64` | Linux, Intel/AMD |
+| `zebra-macos-aarch64` | macOS 12 or newer, Apple Silicon |
+| `zebra-windows-x86_64.exe` | Windows, Intel/AMD |
+| `zebra.phar` | Every system with PHP 8.4 or higher |
+
+All of them contain the same Zebra and use the same data and configuration.
+
+On Linux (on macOS, use `zebra-macos-aarch64`):
+
+```bash
+mkdir -p ~/.local/bin
+curl -fL -o ~/.local/bin/zebra https://github.com/tcrawf/zebra/releases/latest/download/zebra-linux-x86_64
+chmod +x ~/.local/bin/zebra
+```
+
+On Windows, save the file as `zebra.exe` in a directory of your choice.
+
+Make sure the directory is in your PATH. The executables are not signed: macOS and Windows may warn about a file that was downloaded with a browser. On macOS, `xattr -d com.apple.quarantine ~/.local/bin/zebra` removes the block.
+
+For Bash completion, run `zebra completion bash > ~/.local/bin/zebra_completion.sh` and add `source ~/.local/bin/zebra_completion.sh` to your `~/.bashrc`.
 
 ### Via Composer (Packagist)
 
@@ -82,7 +109,7 @@ Make sure the install directory is in your PATH.
 
 ### Updating
 
-Update an installed PHAR to the latest [release](https://github.com/tcrawf/zebra/releases):
+Update an installed PHAR or standalone executable to the latest [release](https://github.com/tcrawf/zebra/releases):
 
 ```bash
 zebra self-update          # download and install the latest release
@@ -126,11 +153,11 @@ TZ=Europe/Zurich
 Where Zebra looks for the file depends on how you run it:
 
 - `bin/zebra`: in the project root
-- Installed PHAR: `~/.config/zebra/.env`
+- Installed PHAR or standalone executable: `~/.config/zebra/.env`
 
 Environment variables take precedence over `.env` file values. Zebra reads only its own settings from the file and ignores all others.
 
-The PHAR does not read a `.env` file from the current directory, because a file in a directory you do not trust could redirect API requests, including your token, to another server. The file contains your token, so make it readable for you only: `chmod 600 ~/.config/zebra/.env`.
+The PHAR and the standalone executables do not read a `.env` file from the current directory, because a file in a directory you do not trust could redirect API requests, including your token, to another server. The file contains your token, so make it readable for you only: `chmod 600 ~/.config/zebra/.env`.
 
 For a list of valid timezone identifiers, see: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
 
@@ -250,7 +277,7 @@ Warnings and errors are printed to stderr. The pager only opens if the output is
 #### Installation & Maintenance
 
 - **install** - Build and install the zebra PHAR to a platform-appropriate directory
-- **self-update** - Update the installed PHAR to the latest release (`--check` only checks)
+- **self-update** - Update the installed PHAR or standalone executable to the latest release (`--check` only checks)
 - **completion** - Dump the shell completion script
 - **migrate-frames** - Migrate frames from the old storage format
 - **migrate-timesheets** - Migrate timesheets from the old storage format
@@ -455,7 +482,9 @@ After installation, restart your PHP CLI or ensure the extension is enabled in y
 1. Set the new version in `src/Version.php` and merge it to `main`
 2. Tag that commit with the same version and push the tag: `git tag v1.2.3 && git push origin v1.2.3`
 
-The [release workflow](.github/workflows/release.yml) then runs the tests, builds the PHAR and publishes it as `zebra.phar` in the GitHub release, where `zebra self-update` finds it.
+The [release workflow](.github/workflows/release.yml) then runs the tests, builds the PHAR and the standalone executables and publishes them in the GitHub release, where `zebra self-update` finds them.
+
+The standalone executables consist of a PHP runtime, built with [static-php-cli](https://github.com/crazywhalecc/static-php-cli), followed by the PHAR. Security fixes of PHP reach their users only with a new Zebra release: raise `PHP_VERSION` in the [workflow](.github/workflows/standalone.yml) and release a patch version.
 
 ## Dependencies
 

@@ -11,24 +11,24 @@ use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\RequestOptions;
 
 /**
- * Updates an installed zebra PHAR from the GitHub releases of the project.
+ * Updates an installed zebra (PHAR or standalone executable) from the GitHub releases of the project.
  */
 final class SelfUpdater implements SelfUpdaterInterface
 {
-    public const string ASSET_NAME = 'zebra.phar';
-
     private const string REPOSITORY = 'tcrawf/zebra';
     private const string LATEST_RELEASE_URL = 'https://api.github.com/repos/' . self::REPOSITORY . '/releases/latest';
     private const string RELEASES_URL = 'https://github.com/' . self::REPOSITORY . '/releases/';
 
     private readonly ClientInterface $client;
+    private readonly Distribution $distribution;
 
     /**
      * The client must not be the one from HttpClientFactory: that one sends the Zebra API token with every request.
      */
-    public function __construct(?ClientInterface $client = null)
+    public function __construct(?ClientInterface $client = null, ?Distribution $distribution = null)
     {
         $this->client = $client ?? new Client();
+        $this->distribution = $distribution ?? Distribution::detect();
     }
 
     public function getLatestRelease(): Release
@@ -51,7 +51,7 @@ final class SelfUpdater implements SelfUpdaterInterface
         $downloadUrl = null;
         $sha256 = null;
         foreach (is_array($data['assets'] ?? null) ? $data['assets'] : [] as $asset) {
-            if (!is_array($asset) || ($asset['name'] ?? null) !== self::ASSET_NAME) {
+            if (!is_array($asset) || ($asset['name'] ?? null) !== $this->distribution->assetName) {
                 continue;
             }
             $downloadUrl = is_string($asset['browser_download_url'] ?? null) ? $asset['browser_download_url'] : null;
@@ -65,11 +65,11 @@ final class SelfUpdater implements SelfUpdaterInterface
         return new Release($matches[1], self::RELEASES_URL . 'tag/' . $tag, $downloadUrl, $sha256);
     }
 
-    public function update(Release $release, string $pharPath): void
+    public function update(Release $release, string $installedPath): void
     {
         if ($release->downloadUrl === null) {
             throw new \RuntimeException(
-                sprintf('Release %s has no %s to download.', $release->version, self::ASSET_NAME)
+                sprintf('Release %s has no %s to download.', $release->version, $this->distribution->assetName)
             );
         }
         if (!str_starts_with($release->downloadUrl, self::RELEASES_URL . 'download/')) {
@@ -82,9 +82,9 @@ final class SelfUpdater implements SelfUpdaterInterface
         }
 
         // Replace the file itself, not a symlink that points to it
-        $targetPath = realpath($pharPath);
+        $targetPath = realpath($installedPath);
         if ($targetPath === false) {
-            throw new \RuntimeException(sprintf('File not found: %s', $pharPath));
+            throw new \RuntimeException(sprintf('File not found: %s', $installedPath));
         }
 
         // The new file must be in the same directory, otherwise it cannot be moved into place atomically
@@ -93,6 +93,10 @@ final class SelfUpdater implements SelfUpdaterInterface
             throw new \RuntimeException(sprintf('Directory is not writable: %s', $directory));
         }
         $newPath = $directory . DIRECTORY_SEPARATOR . '.zebra-update-' . bin2hex(random_bytes(8));
+        if (PHP_OS_FAMILY === 'Windows' && $this->distribution->isStandalone) {
+            // Windows only starts files with a known extension
+            $newPath .= '.exe';
+        }
 
         try {
             $this->download($release->downloadUrl, $newPath);
@@ -102,15 +106,14 @@ final class SelfUpdater implements SelfUpdaterInterface
                 throw new \RuntimeException('The checksum of the download does not match, it was discarded.');
             }
 
-            $this->assertRuns($newPath, $release->version);
-
+            // A standalone executable needs its permissions before it can be started
             $permissions = fileperms($targetPath);
             if (!chmod($newPath, $permissions === false ? 0755 : $permissions & 0777)) {
                 throw new \RuntimeException('Could not set the permissions of the new version.');
             }
-            if (!@rename($newPath, $targetPath)) {
-                throw new \RuntimeException(sprintf('Could not replace %s', $targetPath));
-            }
+
+            $this->assertRuns($newPath, $release->version);
+            $this->replace($targetPath, $newPath);
         } finally {
             if (is_file($newPath)) {
                 unlink($newPath);
@@ -130,16 +133,44 @@ final class SelfUpdater implements SelfUpdaterInterface
         }
     }
 
+    private function replace(string $targetPath, string $newPath): void
+    {
+        $oldPath = null;
+        if (PHP_OS_FAMILY === 'Windows' && $this->distribution->isStandalone) {
+            // Windows does not overwrite or delete a running program, but it can be renamed.
+            // The renamed file is still in use here, so the next update deletes it.
+            $oldPath = $targetPath . '.old';
+            if (is_file($oldPath)) {
+                @unlink($oldPath);
+            }
+            if (!@rename($targetPath, $oldPath)) {
+                throw new \RuntimeException(sprintf('Could not replace %s', $targetPath));
+            }
+        }
+
+        if (@rename($newPath, $targetPath)) {
+            return;
+        }
+        if ($oldPath !== null && !@rename($oldPath, $targetPath)) {
+            throw new \RuntimeException(
+                sprintf('Could not replace %s, the previous version is now %s', $targetPath, $oldPath)
+            );
+        }
+
+        throw new \RuntimeException(sprintf('Could not replace %s', $targetPath));
+    }
+
     /**
-     * Start the downloaded PHAR once, e.g. to notice that it needs a newer PHP version.
+     * Start the download once, e.g. to notice that a PHAR needs a newer PHP version.
      */
     private function assertRuns(string $path, string $expectedVersion): void
     {
         // "list" keeps the migration check and the daily backup from running
         $command = sprintf(
-            '%s %s list --version --no-ansi --no-interaction 2>&1',
-            escapeshellarg(PHP_BINARY),
-            escapeshellarg($path)
+            '%s list --version --no-ansi --no-interaction 2>&1',
+            $this->distribution->isStandalone
+                ? escapeshellarg($path)
+                : escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($path)
         );
         $lines = [];
         $exitCode = 1;

@@ -1,7 +1,7 @@
 name: Release
 
-# Builds the PHAR for a version tag and attaches it to the GitHub release.
-# "zebra self-update" downloads the asset "zebra.phar" from the latest release.
+# Builds the PHAR and the standalone executables for a version tag and attaches them to the GitHub release.
+# "zebra self-update" downloads the asset that matches the installation from the latest release.
 on:
   push:
     tags: [ 'v*' ]
@@ -59,28 +59,39 @@ jobs:
           path: zebra.phar
           if-no-files-found: error
 
-  publish:
+  standalone:
     needs: build
+    uses: ./.github/workflows/standalone.yml
+
+  publish:
+    needs: [ build, standalone ]
     runs-on: ubuntu-latest
     # Only this job may write, and it runs no project or dependency code
     permissions:
       contents: write
 
     steps:
-      - name: Download PHAR
+      - name: Download PHAR and executables
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: phar
+          path: assets
+          merge-multiple: true
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # All files must be there before anything is published
+          files=(assets/zebra.phar)
+          for asset in zebra-linux-x86_64 zebra-macos-aarch64 zebra-windows-x86_64.exe; do
+            files+=("assets/$asset" "assets/$asset.licenses.txt")
+          done
+          ls -l "${files[@]}"
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" zebra.phar
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}"
           else
             prerelease=()
             case "$GITHUB_REF_NAME" in *-*) prerelease=(--prerelease) ;; esac
-            gh release create "$GITHUB_REF_NAME" zebra.phar --verify-tag --generate-notes "${prerelease[@]}"
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes "${prerelease[@]}"
           fi
