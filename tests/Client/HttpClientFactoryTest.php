@@ -6,6 +6,10 @@ namespace Tcrawf\Zebra\Tests\Client;
 
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\Psr7\Response;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use Tcrawf\Zebra\Client\HttpClientFactory;
@@ -417,5 +421,56 @@ class HttpClientFactoryTest extends TestCase
         $this->assertArrayHasKey('headers', $config);
         $this->assertArrayHasKey('User-Agent', $config['headers']);
         $this->assertEquals('App zebra-cli(' . Version::getVersion() . ')', $config['headers']['User-Agent']);
+    }
+
+    #[DataProvider('baseUris')]
+    public function testOnlySendsEncryptedOrLocalRequests(string $baseUri, bool $isAllowed): void
+    {
+        $handler = new MockHandler([new Response(200)]);
+        // Creating the client never fails, so that commands work offline
+        $client = HttpClientFactory::create($baseUri, $handler);
+
+        try {
+            $client->request('GET', '/api/v2/users');
+            $this->assertTrue($isAllowed);
+        } catch (GuzzleException $e) {
+            $this->assertFalse($isAllowed);
+            $this->assertStringContainsString('ZEBRA_BASE_URI', $e->getMessage());
+            $this->assertNull($handler->getLastRequest());
+        }
+    }
+
+    /**
+     * @return array<array{string, bool}>
+     */
+    public static function baseUris(): array
+    {
+        return [
+            ['https://api.example.com', true],
+            ['HTTPS://api.example.com', true],
+            ['http://localhost:8080', true],
+            ['http://127.0.0.1:8080', true],
+            ['http://[::1]:8080', true],
+            ['http://api.example.com', false],
+            ['http://localhost.example.com', false],
+            ['ftp://localhost', false],
+            ['api.example.com', false],
+            ['https://', false],
+            ['', false],
+        ];
+    }
+
+    public function testDoesNotFollowRedirectToUnencryptedAddress(): void
+    {
+        $handler = new MockHandler([
+            new Response(302, ['Location' => 'http://api.example.com/']),
+            new Response(200),
+        ]);
+        $client = HttpClientFactory::create('https://api.example.com', $handler);
+
+        $this->expectException(GuzzleException::class);
+        $this->expectExceptionMessage('would not be encrypted');
+        // Guzzle itself refuses the other protocol by default, so allow it here
+        $client->request('GET', '/', ['allow_redirects' => ['protocols' => ['http', 'https']]]);
     }
 }

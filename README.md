@@ -98,7 +98,7 @@ The download is compared with the checksum that GitHub publishes for it and star
 Zebra uses three environment variables:
 
 1. **ZEBRA_TOKEN**: Your Zebra API authentication token
-2. **ZEBRA_BASE_URI**: The base URI for the Zebra API (e.g., `https://api.example.com`)
+2. **ZEBRA_BASE_URI**: The base URI for the Zebra API (e.g., `https://api.example.com`). It must use `https`, except for `localhost`, `127.0.0.1` and `[::1]`.
 3. **TZ**: Your timezone identifier (e.g., `Europe/Zurich`, `America/New_York`). Defaults to `Europe/Zurich` with a warning.
 
 You can set these in one of two ways:
