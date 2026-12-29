@@ -1,0 +1,15 @@
+# The workflows pin every action to a commit hash, so updates have to be proposed.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # One pull request for all actions together.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    # Skip releases younger than a week: a hijacked release is usually found by then.
+    cooldown:
+      default-days: 7
