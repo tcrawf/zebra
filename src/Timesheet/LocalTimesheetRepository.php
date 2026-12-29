@@ -8,7 +8,6 @@ use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use InvalidArgumentException;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
-use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 
 /**
@@ -300,20 +299,7 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
             return Carbon::createFromTimestamp($value, 'Europe/Zurich');
         }
 
-        // Check if it's a date-only string (Y-m-d format) - these are stored as Europe/Zurich dates
-        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
-            // Parse as Europe/Zurich date to match API timezone
-            return Carbon::parse($value, 'Europe/Zurich')->startOfDay();
-        }
-
-        // Parse other strings in local timezone, then convert to Europe/Zurich
-        // This ensures strings without timezone info are interpreted in user's local timezone
-        static $timezoneFormatter = null;
-        if ($timezoneFormatter === null) {
-            $timezoneFormatter = new TimezoneFormatter();
-        }
-        $localParsed = $timezoneFormatter->parseLocalToUtc($value);
-        return $localParsed->setTimezone('Europe/Zurich');
+        return TimesheetDateHelper::parseDateString($value);
     }
 
     /**
