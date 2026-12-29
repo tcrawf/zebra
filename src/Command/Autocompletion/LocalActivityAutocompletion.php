@@ -54,11 +54,11 @@ class LocalActivityAutocompletion
         $aliases = array_values(array_unique($aliases));
         $names = array_values(array_unique($names));
         $uuids = array_values(array_unique($uuids));
-        $incompleteLower = strtolower($incomplete);
+        $incompleteLower = mb_strtolower($incomplete);
 
         // First suggest aliases (prioritized)
         foreach ($aliases as $alias) {
-            $aliasLower = strtolower($alias);
+            $aliasLower = mb_strtolower($alias);
             if (str_starts_with($aliasLower, $incompleteLower)) {
                 $suggestions->suggestValue($alias);
             }
@@ -68,7 +68,7 @@ class LocalActivityAutocompletion
         foreach ($names as $name) {
             // Skip if name is same as an alias (already suggested)
             if (!in_array($name, $aliases, true)) {
-                if (str_starts_with(strtolower($name), $incompleteLower)) {
+                if (str_starts_with(mb_strtolower($name), $incompleteLower)) {
                     $suggestions->suggestValue($name);
                 }
             }
@@ -76,7 +76,7 @@ class LocalActivityAutocompletion
 
         // Finally suggest UUIDs
         foreach ($uuids as $uuid) {
-            if (str_starts_with(strtolower($uuid), $incompleteLower)) {
+            if (str_starts_with(mb_strtolower($uuid), $incompleteLower)) {
                 $suggestions->suggestValue($uuid);
             }
         }

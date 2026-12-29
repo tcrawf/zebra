@@ -28,7 +28,7 @@ class LocalProjectAutocompletion
         $incomplete = $input->getCompletionValue();
 
         $projects = $this->projectRepository->all([]);
-        $incompleteLower = strtolower($incomplete);
+        $incompleteLower = mb_strtolower($incomplete);
 
         foreach ($projects as $project) {
             // Only suggest local projects
@@ -40,12 +40,12 @@ class LocalProjectAutocompletion
             $projectUuid = $project->entityKey->toString();
 
             // Suggest project name if it matches
-            if (str_starts_with(strtolower($projectName), $incompleteLower)) {
+            if (str_starts_with(mb_strtolower($projectName), $incompleteLower)) {
                 $suggestions->suggestValue($projectName);
             }
 
             // Suggest UUID if it matches (case-insensitive for hex)
-            if (str_starts_with(strtolower($projectUuid), $incompleteLower)) {
+            if (str_starts_with(mb_strtolower($projectUuid), $incompleteLower)) {
                 $suggestions->suggestValue($projectUuid);
             }
         }

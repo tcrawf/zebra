@@ -44,11 +44,11 @@ class ActivityAutocompletion
         // Remove duplicates and reindex arrays
         $aliases = array_values(array_unique($aliases));
         $names = array_values(array_unique($names));
-        $incompleteLower = strtolower($incomplete);
+        $incompleteLower = mb_strtolower($incomplete);
 
         // First suggest aliases (prioritized)
         foreach ($aliases as $alias) {
-            $aliasLower = strtolower($alias);
+            $aliasLower = mb_strtolower($alias);
             if (str_starts_with($aliasLower, $incompleteLower)) {
                 $suggestions->suggestValue($alias);
             }
@@ -58,7 +58,7 @@ class ActivityAutocompletion
         foreach ($names as $name) {
             // Skip if name is same as an alias (already suggested)
             if (!in_array($name, $aliases, true)) {
-                if (str_starts_with(strtolower($name), $incompleteLower)) {
+                if (str_starts_with(mb_strtolower($name), $incompleteLower)) {
                     $suggestions->suggestValue($name);
                 }
             }

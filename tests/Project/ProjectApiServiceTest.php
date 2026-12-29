@@ -131,7 +131,7 @@ class ProjectApiServiceTest extends TestCase
         $this->service->fetchAll();
     }
 
-    public function testFetchAllReturnsEmptyWhenListNotSet(): void
+    public function testFetchAllFailsWhenListNotSet(): void
     {
         $responseData = [
             'success' => true,
@@ -145,10 +145,10 @@ class ProjectApiServiceTest extends TestCase
             ->with('GET', '/api/v2/projects?statuses[]=0&statuses[]=1&statuses[]=2')
             ->willReturn($response);
 
-        $result = $this->service->fetchAll();
+        $this->expectException(ZebraApiException::class);
+        $this->expectExceptionMessage('does not contain a list of projects');
 
-        $this->assertIsArray($result);
-        $this->assertEmpty($result);
+        $this->service->fetchAll();
     }
 
     public function testFetchAllFetchesBothActiveAndInactive(): void

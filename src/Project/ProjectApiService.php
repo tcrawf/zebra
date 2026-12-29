@@ -51,7 +51,7 @@ final class ProjectApiService implements ProjectApiServiceInterface
         }
 
         if (!isset($data['data']['list']) || !is_array($data['data']['list'])) {
-            return [];
+            throw new ZebraApiException('The response from the Zebra API does not contain a list of projects');
         }
 
         $projects = [];

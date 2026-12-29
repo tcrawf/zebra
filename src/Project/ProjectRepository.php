@@ -70,12 +70,12 @@ class ProjectRepository implements ProjectRepositoryInterface
         $zebraProjects = $this->zebraRepository->getByNameLike($name);
 
         // Merge and sort: prioritize "starts with" matches
-        $nameLower = strtolower($name);
+        $nameLower = mb_strtolower($name);
         $startsWithMatches = [];
         $containsMatches = [];
 
         foreach (array_merge($localProjects, $zebraProjects) as $project) {
-            $projectNameLower = trim(strtolower($project->name));
+            $projectNameLower = trim(mb_strtolower($project->name));
 
             if (str_starts_with($projectNameLower, $nameLower)) {
                 $startsWithMatches[] = $project;
