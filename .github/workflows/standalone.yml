@@ -93,6 +93,14 @@ jobs:
             --dl-with-php="$PHP_VERSION" --dl-prefer-binary --dl-retry=3
           cp buildroot/bin/micro.sfx ../runtime/
           # The licenses of the libraries in the runtime must be published with it
+          # spc does not find these ones. Without one of the files, the build must fail.
+          cp source/php-src/sapi/micro/LICENSE buildroot/license/phpmicro_LICENSE.txt
+          cp source/zlib/LICENSE buildroot/license/zlib_LICENSE.txt
+          case "$SPC_FILE" in
+            *linux*) cp pkgroot/x86_64-linux/zig/lib/libc/musl/COPYRIGHT buildroot/license/musl_LICENSE.txt ;;
+            # spc takes the license of the iconv program, only the library is in the runtime
+            *windows*) cp source/libiconv-win/source/COPYING.LIB buildroot/license/libiconv-win_LICENSE.txt ;;
+          esac
           for file in buildroot/license/*.txt; do
             printf '==== %s ====\n\n' "$(basename "$file" .txt)"
             cat "$file"
@@ -116,7 +124,7 @@ jobs:
           mkdir dist
           cat runtime/micro.sfx zebra.phar > "dist/$ASSET"
           chmod +x "dist/$ASSET"
-          cp runtime/licenses.txt "dist/$ASSET.licenses.txt"
+          cat LICENSE LICENSE-EXCEPTION.md runtime/licenses.txt > "dist/$ASSET.licenses.txt"
           ls -l dist
 
       - name: Smoke test
