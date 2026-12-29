@@ -13,6 +13,7 @@ use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\FileStorage\FileStorageInterface;
 use Tcrawf\Zebra\Role\Role;
+use Tcrawf\Zebra\Tests\Helper\HomeEnvironmentTrait;
 use Tcrawf\Zebra\Tests\Helper\StorageMockTrait;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepository;
 use Tcrawf\Zebra\Timesheet\TimesheetFactory;
@@ -24,6 +25,7 @@ use org\bovigo\vfs\vfsStreamDirectory;
 
 class LocalTimesheetRepositoryTest extends TestCase
 {
+    use HomeEnvironmentTrait;
     use StorageMockTrait;
 
     private vfsStreamDirectory $root;
@@ -39,7 +41,7 @@ class LocalTimesheetRepositoryTest extends TestCase
     {
         $this->root = vfsStream::setup('test');
         $this->testHomeDir = $this->root->url();
-        putenv('HOME=' . $this->testHomeDir);
+        $this->setupHomeEnvironment($this->testHomeDir);
 
         $this->storage = $this->createStorageMock();
         $this->storageFactory = $this->createMock(TimesheetFileStorageFactoryInterface::class);
@@ -120,7 +122,7 @@ class LocalTimesheetRepositoryTest extends TestCase
 
     protected function tearDown(): void
     {
-        putenv('HOME');
+        $this->restoreHomeEnvironment();
     }
 
     public function testSave(): void

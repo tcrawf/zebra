@@ -197,6 +197,35 @@ class AbstractFileStorageTest extends FileStorageTestCase
         }
     }
 
+    public function testOnlyTheOwnerHasAccess(): void
+    {
+        $storage = $this->createConcreteStorage('test.json');
+        $storage->write([]);
+        $path = $this->getTestHomeDir() . '/.zebra/test.json';
+        $this->assertSame(0600, fileperms($path) & 0777);
+        $this->assertSame(0700, fileperms(dirname($path)) & 0777);
+
+        chmod($path, 0664);
+        $storage->write(['key' => 'value']);
+        clearstatcache();
+        $this->assertSame(0600, fileperms($path) & 0777);
+    }
+
+    public function testReplaceWorksWithDamagedFile(): void
+    {
+        $directory = $this->getTestHomeDir() . '/.zebra';
+        mkdir($directory, 0755, true);
+        file_put_contents($directory . '/test.json', '{"frame": 1');
+        $storage = $this->createConcreteStorage('test.json');
+
+        $storage->replace(function (?array $current): array {
+            $this->assertNull($current);
+            return ['new' => 1];
+        });
+
+        $this->assertSame(['new' => 1], $storage->read());
+    }
+
     public function testWriteKeepsFileWhenDataCannotBeEncoded(): void
     {
         $storage = $this->createConcreteStorage('test.json');

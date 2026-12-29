@@ -6,14 +6,20 @@ use Dotenv\Dotenv;
 use Dotenv\Exception\InvalidFileException;
 use Dotenv\Repository\Adapter\PutenvAdapter;
 use Dotenv\Repository\RepositoryBuilder;
+use Tcrawf\Zebra\EnvironmentWarning;
+use Tcrawf\Zebra\FileStorage\HomeDirectory;
 
 // Load the .env file: from the configuration directory when running as PHAR, otherwise from the project root.
 // The PHAR must not read it from the current working directory. Any directory could contain a file that
 // sends the API token to another server or changes the timezone.
 $envDirectory = __DIR__ . '/..';
 if (Phar::running(false) !== '') {
-    $homeDirectory = getenv('HOME') ?: getenv('USERPROFILE') ?: null;
-    $envDirectory = $homeDirectory !== null ? $homeDirectory . '/.config/zebra' : null;
+    try {
+        $envDirectory = HomeDirectory::get() . '/.config/zebra';
+    } catch (RuntimeException) {
+        // The application reports the missing home directory
+        $envDirectory = null;
+    }
 }
 if ($envDirectory !== null) {
     // Accept only zebra's own settings, so that the file cannot set e.g. EDITOR or HTTPS_PROXY.
@@ -26,7 +32,7 @@ if ($envDirectory !== null) {
     try {
         Dotenv::create($envRepository, $envDirectory)->safeLoad();
     } catch (InvalidFileException $e) {
-        fwrite(STDERR, "Warning: The .env file in {$envDirectory} is ignored: {$e->getMessage()}\n\n");
+        EnvironmentWarning::write("The .env file in {$envDirectory} is ignored: {$e->getMessage()}\n\n");
     }
 }
 
@@ -37,13 +43,19 @@ $tz = $_SERVER['TZ'] ?? getenv('TZ') ?: ($_ENV['TZ'] ?? null);
 // Default TZ to Europe/Zurich if not set, but warn
 if ($tz === null || $tz === '') {
     $tz = 'Europe/Zurich';
-    fwrite(
-        STDERR,
-        "Warning: TZ environment variable is not set. Defaulting to Europe/Zurich.\n" .
+    EnvironmentWarning::write(
+        "TZ environment variable is not set. Defaulting to Europe/Zurich.\n" .
         "Please set your timezone using: export TZ=Europe/Zurich\n" .
         "Or add it to your .env file (installed zebra: ~/.config/zebra/.env): TZ=Europe/Zurich\n" .
         "See https://en.wikipedia.org/wiki/List_of_tz_database_time_zones for valid timezones.\n\n"
     );
+}
+
+// POSIX allows a colon before the identifier, e.g. ":Europe/Zurich"
+if (str_starts_with($tz, ':')) {
+    $tz = substr($tz, 1);
+    putenv('TZ=' . $tz);
+    $_SERVER['TZ'] = $_ENV['TZ'] = $tz;
 }
 
 // Ensure TZ is available in all PHP environment variable arrays for consistency
@@ -125,9 +137,8 @@ if (extension_loaded('xdebug') && !getenv('ZEBRA_SILENT_XDEBUG_WARNING')) {
     // Only warn if xdebug is in a mode that affects performance (not just 'off' or intentionally 'debug')
     // If XDEBUG_MODE is explicitly set to 'debug', assume it's intentional for debugging
     if ($xdebugMode !== 'off' && $xdebugMode !== false && $xdebugMode !== '' && $xdebugMode !== 'debug') {
-        fwrite(
-            STDERR,
-            "Warning: Xdebug is enabled (mode: {$xdebugMode}). This may significantly slow down the application.\n" .
+        EnvironmentWarning::write(
+            "Xdebug is enabled (mode: {$xdebugMode}). This may significantly slow down the application.\n" .
             "Consider disabling Xdebug for better performance: php -d xdebug.mode=off bin/zebra\n" .
             "Or set ZEBRA_SILENT_XDEBUG_WARNING=1 to suppress this warning.\n\n"
         );

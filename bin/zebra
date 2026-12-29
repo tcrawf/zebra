@@ -40,4 +40,12 @@ if ($autoloadPath === null || !file_exists($autoloadPath)) {
 
 require $autoloadPath;
 
-$application = new Application()->run();
+try {
+    $application = new Application();
+} catch (RuntimeException $e) {
+    // e.g. an unknown home directory
+    fwrite(STDERR, "Error: {$e->getMessage()}\n");
+    exit(1);
+}
+
+$application->run();

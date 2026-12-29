@@ -13,11 +13,14 @@ use Tcrawf\Zebra\Command\ConfigCommand;
 use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
 use Tcrawf\Zebra\Editor\EditorException;
 use Tcrawf\Zebra\Editor\ExternalEditor;
+use Tcrawf\Zebra\Tests\Helper\HomeEnvironmentTrait;
 use org\bovigo\vfs\vfsStream;
 use org\bovigo\vfs\vfsStreamDirectory;
 
 class ConfigCommandTest extends TestCase
 {
+    use HomeEnvironmentTrait;
+
     private ConfigFileStorageInterface&MockObject $configStorage;
     private ConfigCommand $command;
     private CommandTester $commandTester;
@@ -28,7 +31,7 @@ class ConfigCommandTest extends TestCase
     {
         $this->root = vfsStream::setup('test');
         $this->testHomeDir = $this->root->url();
-        putenv('HOME=' . $this->testHomeDir);
+        $this->setupHomeEnvironment($this->testHomeDir);
 
         $this->configStorage = $this->createMock(ConfigFileStorageInterface::class);
 
@@ -41,7 +44,7 @@ class ConfigCommandTest extends TestCase
 
     protected function tearDown(): void
     {
-        putenv('HOME');
+        $this->restoreHomeEnvironment();
     }
 
     public function testCommandName(): void

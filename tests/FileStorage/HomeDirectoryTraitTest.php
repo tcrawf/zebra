@@ -115,8 +115,12 @@ class HomeDirectoryTraitTest extends TestCase
         $this->assertEquals($testHomeDrive . $testHomePath, $result);
     }
 
-    public function testGetHomeDirectoryUsesTempDirectoryAsFallback(): void
+    public function testGetHomeDirectoryAsksTheSystemWithoutEnvironmentVariables(): void
     {
+        if (!function_exists('posix_getpwuid')) {
+            $this->markTestSkipped('This test needs the POSIX extension');
+        }
+
         putenv('HOME');
         putenv('USERPROFILE');
         putenv('HOMEDRIVE');
@@ -131,9 +135,17 @@ class HomeDirectoryTraitTest extends TestCase
             }
         };
 
-        $result = $trait->testGetHomeDirectory();
-        // Should fall back to system temp directory when no home directory is found
-        $this->assertEquals(sys_get_temp_dir(), $result);
+        putenv('PHPUNIT_RUNNING');
+        try {
+            $result = $trait->testGetHomeDirectory();
+        } finally {
+            putenv('PHPUNIT_RUNNING=1');
+        }
+        $this->assertSame(posix_getpwuid(posix_geteuid())['dir'], $result);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('home directory is unknown');
+        $trait->testGetHomeDirectory();
     }
 
     public function testGetHomeDirectoryPrefersHomeOverUserProfile(): void
