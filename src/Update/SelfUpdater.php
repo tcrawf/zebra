@@ -113,7 +113,7 @@ final class SelfUpdater implements SelfUpdaterInterface
             }
 
             $this->assertRuns($newPath, $release->version);
-            $this->replace($targetPath, $newPath);
+            FileReplacer::replace($targetPath, $newPath, $this->distribution->isStandalone);
         } finally {
             if (is_file($newPath)) {
                 unlink($newPath);
@@ -131,33 +131,6 @@ final class SelfUpdater implements SelfUpdaterInterface
         } catch (GuzzleException $e) {
             throw new \RuntimeException('Could not download the new version: ' . $this->describe($e), 0, $e);
         }
-    }
-
-    private function replace(string $targetPath, string $newPath): void
-    {
-        $oldPath = null;
-        if (PHP_OS_FAMILY === 'Windows' && $this->distribution->isStandalone) {
-            // Windows does not overwrite or delete a running program, but it can be renamed.
-            // The renamed file is still in use here, so the next update deletes it.
-            $oldPath = $targetPath . '.old';
-            if (is_file($oldPath)) {
-                @unlink($oldPath);
-            }
-            if (!@rename($targetPath, $oldPath)) {
-                throw new \RuntimeException(sprintf('Could not replace %s', $targetPath));
-            }
-        }
-
-        if (@rename($newPath, $targetPath)) {
-            return;
-        }
-        if ($oldPath !== null && !@rename($oldPath, $targetPath)) {
-            throw new \RuntimeException(
-                sprintf('Could not replace %s, the previous version is now %s', $targetPath, $oldPath)
-            );
-        }
-
-        throw new \RuntimeException(sprintf('Could not replace %s', $targetPath));
     }
 
     /**

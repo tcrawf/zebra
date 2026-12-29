@@ -6,27 +6,26 @@ use Dotenv\Dotenv;
 use Dotenv\Exception\InvalidFileException;
 use Dotenv\Repository\Adapter\PutenvAdapter;
 use Dotenv\Repository\RepositoryBuilder;
+use Tcrawf\Zebra\Config\EnvFile;
+use Tcrawf\Zebra\Config\EnvironmentSource;
 use Tcrawf\Zebra\EnvironmentWarning;
-use Tcrawf\Zebra\FileStorage\HomeDirectory;
 
 // Load the .env file: from the configuration directory when running as PHAR, otherwise from the project root.
 // The PHAR must not read it from the current working directory. Any directory could contain a file that
 // sends the API token to another server or changes the timezone.
-$envDirectory = __DIR__ . '/..';
-if (Phar::running(false) !== '') {
-    try {
-        $envDirectory = HomeDirectory::get() . '/.config/zebra';
-    } catch (RuntimeException) {
-        // The application reports the missing home directory
-        $envDirectory = null;
-    }
+EnvironmentSource::remember();
+try {
+    $envDirectory = dirname(EnvFile::ofRunningZebra()->path);
+} catch (RuntimeException) {
+    // The application reports the missing home directory
+    $envDirectory = null;
 }
 if ($envDirectory !== null) {
     // Accept only zebra's own settings, so that the file cannot set e.g. EDITOR or HTTPS_PROXY.
     // Existing environment variables always win.
     $envRepository = RepositoryBuilder::createWithDefaultAdapters()
         ->addAdapter(PutenvAdapter::class)
-        ->allowList(['ZEBRA_TOKEN', 'ZEBRA_BASE_URI', 'ZEBRA_SILENT_XDEBUG_WARNING', 'TZ'])
+        ->allowList(EnvironmentSource::SETTINGS)
         ->immutable()
         ->make();
     try {
@@ -45,8 +44,7 @@ if ($tz === null || $tz === '') {
     $tz = 'Europe/Zurich';
     EnvironmentWarning::write(
         "TZ environment variable is not set. Defaulting to Europe/Zurich.\n" .
-        "Please set your timezone using: export TZ=Europe/Zurich\n" .
-        "Or add it to your .env file (installed zebra: ~/.config/zebra/.env): TZ=Europe/Zurich\n" .
+        "Run \"zebra setup\" to save your timezone, or set it with: export TZ=Europe/Zurich\n" .
         "See https://en.wikipedia.org/wiki/List_of_tz_database_time_zones for valid timezones.\n\n"
     );
 }

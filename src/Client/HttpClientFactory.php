@@ -20,22 +20,24 @@ final class HttpClientFactory
     /**
      * @param string|null $baseUri Defaults to the environment variable ZEBRA_BASE_URI
      * @param callable|null $handler Sends the requests, defaults to the handler of Guzzle
+     * @param string|null $token Defaults to the environment variable ZEBRA_TOKEN
      */
-    public static function create(string|null $baseUri = null, callable|null $handler = null): ClientInterface
-    {
+    public static function create(
+        string|null $baseUri = null,
+        callable|null $handler = null,
+        string|null $token = null
+    ): ClientInterface {
         if ($baseUri === null) {
             $baseUri = getenv('ZEBRA_BASE_URI');
             if ($baseUri === false || $baseUri === '') {
                 EnvironmentWarning::write(
                     "ZEBRA_BASE_URI environment variable is not set. API requests may fail.\n" .
-                    "Please set your Zebra API base URI using: export ZEBRA_BASE_URI=your_base_uri_here\n" .
-                    "Or add it to your .env file (installed zebra: ~/.config/zebra/.env): " .
-                    "ZEBRA_BASE_URI=your_base_uri_here\n\n"
+                    "Run \"zebra setup\" to save it, or set it with: export ZEBRA_BASE_URI=your_base_uri_here\n\n"
                 );
                 $baseUri = '';
             }
         }
-        $token = getenv('ZEBRA_TOKEN');
+        $token ??= getenv('ZEBRA_TOKEN');
 
         $headers = [
             'Accept' => 'application/json',
@@ -45,9 +47,7 @@ final class HttpClientFactory
         if ($token === false || $token === '') {
             EnvironmentWarning::write(
                 "ZEBRA_TOKEN environment variable is not set. API requests may fail.\n" .
-                "Please set your Zebra API token using: export ZEBRA_TOKEN=your_token_here\n" .
-                "Or add it to your .env file (installed zebra: ~/.config/zebra/.env): " .
-                "ZEBRA_TOKEN=your_token_here\n\n"
+                "Run \"zebra setup\" to save it, or set it with: export ZEBRA_TOKEN=your_token_here\n\n"
             );
         } else {
             $headers['Authorization'] = 'Bearer ' . $token;

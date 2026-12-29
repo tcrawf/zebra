@@ -11,6 +11,9 @@ use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\Console\Tester\CommandTester;
 use Tcrawf\Zebra\Command\InstallCommand;
+use Tcrawf\Zebra\Process\ZebraLauncher;
+use Tcrawf\Zebra\Process\ZebraLauncherInterface;
+use Tcrawf\Zebra\Version;
 
 class InstallCommandTest extends TestCase
 {
@@ -19,6 +22,7 @@ class InstallCommandTest extends TestCase
     private string $tempDir;
     private string $originalHome;
     private string $originalPath;
+    private string|false $originalShell;
 
     protected function setUp(): void
     {
@@ -35,11 +39,14 @@ class InstallCommandTest extends TestCase
         // Store original environment variables
         $this->originalHome = getenv('HOME') ?: '';
         $this->originalPath = getenv('PATH') ?: '';
+        $this->originalShell = getenv('SHELL');
+        putenv('SHELL=/bin/bash');
     }
 
     protected function tearDown(): void
     {
         // Restore original environment variables
+        putenv($this->originalShell === false ? 'SHELL' : 'SHELL=' . $this->originalShell);
         if ($this->originalHome !== '') {
             putenv('HOME=' . $this->originalHome);
         } else {
@@ -215,7 +222,7 @@ class InstallCommandTest extends TestCase
         }
 
         // Execute the install command
-        $this->commandTester->execute([]);
+        $this->commandTester->execute([], ['interactive' => false]);
 
         // Check that installation succeeded
         $this->assertEquals(0, $this->commandTester->getStatusCode());
@@ -269,7 +276,7 @@ class InstallCommandTest extends TestCase
             }
 
             // Execute the install command
-            $this->commandTester->execute([]);
+            $this->commandTester->execute([], ['interactive' => false]);
 
             // Should succeed but warn about PATH
             $this->assertEquals(0, $this->commandTester->getStatusCode());
@@ -550,6 +557,112 @@ class InstallCommandTest extends TestCase
         }
 
         rmdir($dir);
+    }
+
+    public function testZshLoadsItsCompletionSystemFirst(): void
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->markTestSkipped('This test is for Unix systems');
+        }
+
+        putenv('HOME=' . $this->tempDir);
+        putenv('SHELL=/bin/zsh');
+        $zebra = $this->createZebra('zebra', '1.0.0');
+
+        $setup = new \ReflectionMethod($this->command, 'setupAutocompletion');
+        $io = new SymfonyStyle(new ArrayInput([]), new BufferedOutput());
+        $setup->invoke($this->command, $zebra, $zebra, $this->tempDir, $io);
+
+        $this->assertSame("completion zsh\n", file_get_contents($this->tempDir . '/zebra_completion.sh'));
+        $this->assertStringContainsString(
+            "autoload -Uz compinit && compinit }\nsource ~/zebra_completion.sh\n",
+            (string) file_get_contents($this->tempDir . '/.zshrc')
+        );
+    }
+
+    public function testDownloadedFileInstallsItself(): void
+    {
+        $download = $this->createZebra('zebra.phar', Version::getVersion());
+        $tester = $this->installDownload($download, new ZebraLauncher());
+
+        $this->assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
+        $this->assertFileEquals($download, $this->getInstalledPath());
+        $this->assertTrue(is_executable($this->getInstalledPath()));
+        $this->assertStringContainsString('You can delete the downloaded file', $tester->getDisplay());
+        $this->assertStringContainsString('zebra setup', $tester->getDisplay());
+        $this->assertNoTemporaryFiles();
+
+        // The installed file can install itself again, e.g. to repair the autocompletion
+        $tester = $this->installDownload($this->getInstalledPath(), new ZebraLauncher());
+        $this->assertSame(0, $tester->getStatusCode());
+        $this->assertStringContainsString('already installed', $tester->getDisplay());
+        $this->assertFileEquals($download, $this->getInstalledPath());
+    }
+
+    public function testBrokenDownloadKeepsTheInstalledVersion(): void
+    {
+        $this->installDownload($this->createZebra('old', Version::getVersion()), new ZebraLauncher());
+        $installed = (string) file_get_contents($this->getInstalledPath());
+
+        $tester = $this->installDownload($this->createZebra('broken', '0.0.0'), new ZebraLauncher());
+
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString('does not run', $tester->getDisplay());
+        $this->assertStringEqualsFile($this->getInstalledPath(), $installed);
+        $this->assertNoTemporaryFiles();
+    }
+
+    public function testNewerVersionIsNotReplacedWithoutConfirmation(): void
+    {
+        $this->installDownload($this->createZebra('new', Version::getVersion()), new ZebraLauncher());
+        file_put_contents($this->getInstalledPath(), "#!/bin/sh\necho 'zebra 999.0.0'\n");
+
+        $launcher = $this->createStub(ZebraLauncherInterface::class);
+        $launcher->method('getVersion')->willReturn('999.0.0');
+        $tester = $this->installDownload($this->createZebra('other', Version::getVersion()), $launcher);
+
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString('Nothing was changed', $tester->getDisplay());
+        $this->assertStringContainsString('999.0.0', (string) file_get_contents($this->getInstalledPath()));
+    }
+
+    private function installDownload(string $download, ZebraLauncherInterface $launcher): CommandTester
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->markTestSkipped('This test is for Unix systems');
+        }
+
+        putenv('HOME=' . $this->tempDir);
+        $tester = new CommandTester(new InstallCommand($launcher, $download));
+        $tester->execute([], ['interactive' => false]);
+
+        return $tester;
+    }
+
+    private function getInstalledPath(): string
+    {
+        return $this->tempDir . '/.local/bin/zebra';
+    }
+
+    private function assertNoTemporaryFiles(): void
+    {
+        $this->assertSame([], glob(dirname($this->getInstalledPath()) . '/.zebra-*'));
+    }
+
+    /**
+     * A script that knows its version, and otherwise prints its arguments. It is run with PHP like a PHAR.
+     */
+    private function createZebra(string $name, string $version): string
+    {
+        $path = $this->tempDir . '/' . $name;
+        file_put_contents($path, sprintf(
+            "#!/usr/bin/env php\n<?php echo in_array('--version', \$argv, true) ? 'zebra %s' : %s, \"\\n\";",
+            $version,
+            "implode(' ', array_slice(\$argv, 1))"
+        ));
+        chmod($path, 0755);
+
+        return $path;
     }
 
     public function testCompletionScriptContainsNoWarnings(): void

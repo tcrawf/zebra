@@ -8,51 +8,68 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Tcrawf\Zebra\Config\EnvFile;
+use Tcrawf\Zebra\Config\EnvironmentSource;
 use Tcrawf\Zebra\FileStorage\HomeDirectoryTrait;
+use Tcrawf\Zebra\Process\ZebraLauncher;
+use Tcrawf\Zebra\Process\ZebraLauncherInterface;
+use Tcrawf\Zebra\Update\Distribution;
+use Tcrawf\Zebra\Update\FileReplacer;
+use Tcrawf\Zebra\Version;
 
 class InstallCommand extends Command
 {
     use HomeDirectoryTrait;
 
+    private readonly string $runningFile;
+
+    /**
+     * @param ZebraLauncherInterface $launcher
+     * @param string|null $runningFile Path of the running PHAR or standalone executable ('' if it runs from source)
+     */
+    public function __construct(
+        private readonly ZebraLauncherInterface $launcher = new ZebraLauncher(),
+        ?string $runningFile = null
+    ) {
+        $this->runningFile = $runningFile ?? \Phar::running(false);
+        parent::__construct();
+    }
+
     protected function configure(): void
     {
         $this
             ->setName('install')
-            ->setDescription('Install the zebra phar to a platform-appropriate directory');
+            ->setDescription('Install zebra for the current user');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $io = new SymfonyStyle($input, $output);
 
-        // Check if running from PHAR - install command can only run from source
-        $isRunningFromPhar = \Phar::running(false) !== '';
-        if ($isRunningFromPhar) {
-            $io->error('The install command can only be run from source, not from a PHAR file.');
-            $io->writeln('');
-            $io->writeln('To install zebra, please run the install command from the source directory:');
-            $io->writeln('  cd /path/to/zebra/source');
-            $io->writeln('  php bin/zebra install');
-            return Command::FAILURE;
-        }
+        // A downloaded PHAR or standalone executable installs itself, the source has to be built first
+        $isDownloaded = $this->runningFile !== '';
+        $isStandalone = $isDownloaded && Distribution::detect()->isStandalone;
 
         try {
-            // Always rebuild the phar before installing
-            $io->info('Building zebra phar...');
-            if (!$this->buildPhar($io)) {
-                $io->error('Could not build zebra phar. Make sure you have built it with: composer run build');
-                return Command::FAILURE;
-            }
+            if ($isDownloaded) {
+                $sourcePath = $this->runningFile;
+            } else {
+                $io->info('Building zebra phar...');
+                if (!$this->buildPhar($io)) {
+                    $io->error('Could not build zebra phar. Make sure you have built it with: composer run build');
+                    return Command::FAILURE;
+                }
 
-            // Get the phar after building
-            $sourcePhar = $this->getSourcePhar();
-            if ($sourcePhar === null) {
-                $io->error('Could not locate zebra phar.');
-                return Command::FAILURE;
+                $sourcePath = $this->getSourcePhar();
+                if ($sourcePath === null) {
+                    $io->error('Could not locate zebra phar.');
+                    return Command::FAILURE;
+                }
             }
 
             $installDir = $this->getInstallDirectory();
-            $targetPath = $installDir . DIRECTORY_SEPARATOR . 'zebra';
+            $targetPath = $installDir . DIRECTORY_SEPARATOR . 'zebra'
+                . ($isStandalone && PHP_OS_FAMILY === 'Windows' ? '.exe' : '');
 
             // Create install directory if it doesn't exist
             if (!is_dir($installDir)) {
@@ -68,23 +85,20 @@ class InstallCommand extends Command
                 return Command::FAILURE;
             }
 
-            // Check if zebra is already installed and inform user
-            if (file_exists($targetPath)) {
-                $io->info('An existing installation of zebra will be overwritten.');
-            }
+            if (file_exists($targetPath) && realpath($targetPath) === realpath($sourcePath)) {
+                $io->info(sprintf('This zebra is already installed: %s', $targetPath));
+            } else {
+                if (file_exists($targetPath) && !$this->confirmReplacement($targetPath, $io)) {
+                    $io->writeln('Nothing was changed.');
+                    return Command::FAILURE;
+                }
 
-            // Copy phar to install directory (overwrites existing file)
-            if (!copy($sourcePhar, $targetPath)) {
-                $io->error(sprintf('Failed to copy phar to: %s', $targetPath));
-                return Command::FAILURE;
+                $this->installFile($sourcePath, $targetPath, $isStandalone);
+                $io->success(sprintf('Zebra installed successfully to: %s', $targetPath));
+                if ($isDownloaded) {
+                    $io->writeln('You can delete the downloaded file: ' . PlainText::format($sourcePath));
+                }
             }
-
-            // Make executable on Unix systems
-            if (PHP_OS_FAMILY !== 'Windows') {
-                chmod($targetPath, 0755);
-            }
-
-            $io->success(sprintf('Zebra installed successfully to: %s', $targetPath));
 
             // Check if install directory is in PATH
             if (!$this->isInPath($installDir)) {
@@ -94,11 +108,13 @@ class InstallCommand extends Command
                 $io->writeln('');
 
                 if (PHP_OS_FAMILY === 'Windows') {
-                    $io->writeln('  For PowerShell:');
-                    $io->writeln(sprintf('    $env:Path += ";%s"', $installDir));
-                    $io->writeln('');
-                    $io->writeln('  For Command Prompt:');
-                    $io->writeln(sprintf('    setx PATH "%%PATH%%;%s"', $installDir));
+                    // Not "setx PATH": it cuts off long values and mixes the paths of the system into those of the user
+                    $io->writeln('  Run this in PowerShell, then open a new terminal:');
+                    $io->writeln("    \$path = [Environment]::GetEnvironmentVariable('Path', 'User')");
+                    $io->writeln(sprintf(
+                        "    [Environment]::SetEnvironmentVariable('Path', \"\$path;%s\", 'User')",
+                        $installDir
+                    ));
                 } else {
                     $shellConfig = $this->getShellConfigFile();
                     $io->writeln(sprintf('  Add this line to %s:', $shellConfig));
@@ -111,14 +127,113 @@ class InstallCommand extends Command
 
             // Set up bash autocompletion on Unix systems
             if (PHP_OS_FAMILY !== 'Windows') {
-                $this->setupAutocompletion($sourcePhar, $targetPath, $installDir, $io);
+                $this->setupAutocompletion($targetPath, $targetPath, $installDir, $io, $isDownloaded);
             }
+
+            $this->offerSetup($targetPath, $io);
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
             $io->error(sprintf('Installation failed: %s', PlainText::removeControlSequences($e->getMessage())));
             return Command::FAILURE;
         }
+    }
+
+    private function confirmReplacement(string $targetPath, SymfonyStyle $io): bool
+    {
+        $installedVersion = $this->launcher->getVersion($targetPath);
+        if ($installedVersion === null) {
+            $io->info('An existing installation of zebra will be overwritten.');
+            return true;
+        }
+
+        $installedVersion = PlainText::removeControlSequences($installedVersion);
+        if (version_compare($installedVersion, Version::getVersion(), '>')) {
+            return $io->confirm(
+                sprintf(
+                    'The installed zebra %s is newer than this one (%s). Replace it anyway?',
+                    $installedVersion,
+                    Version::getVersion()
+                ),
+                false
+            );
+        }
+
+        $io->info(sprintf('The installed zebra %s will be replaced.', $installedVersion));
+
+        return true;
+    }
+
+    /**
+     * Copy zebra and start the copy once before it replaces an installed version.
+     *
+     * @throws \RuntimeException If the installation fails. An installed version stays in place.
+     */
+    private function installFile(string $sourcePath, string $targetPath, bool $isStandalone): void
+    {
+        $newPath = dirname($targetPath) . DIRECTORY_SEPARATOR . '.zebra-install-' . bin2hex(random_bytes(8))
+            . ($isStandalone && PHP_OS_FAMILY === 'Windows' ? '.exe' : '');
+
+        try {
+            $source = $isStandalone ? $this->openRunningExecutable() : @fopen($sourcePath, 'rb');
+            $target = @fopen($newPath, 'xb');
+            if ($source === false || $target === false) {
+                throw new \RuntimeException(sprintf('Failed to copy zebra to: %s', $targetPath));
+            }
+            $isCopied = stream_copy_to_stream($source, $target) !== false;
+            $isCopied = fclose($target) && $isCopied;
+            fclose($source);
+
+            if (!$isCopied || !chmod($newPath, 0755)) {
+                throw new \RuntimeException(sprintf('Failed to copy zebra to: %s', $targetPath));
+            }
+            if ($this->launcher->getVersion($newPath) !== Version::getVersion()) {
+                throw new \RuntimeException('The copy of zebra does not run, it was discarded.');
+            }
+
+            FileReplacer::replace($targetPath, $newPath, $isStandalone);
+        } finally {
+            if (is_file($newPath)) {
+                unlink($newPath);
+            }
+        }
+    }
+
+    /**
+     * With the normal file functions, a standalone executable only sees the PHAR in its own file, not the PHP runtime.
+     *
+     * @return resource|false
+     * @phpstan-ignore return.unusedType (the function exists only in the PHP runtime of the executables)
+     */
+    private function openRunningExecutable()
+    {
+        $openSelf = 'micro_open_self';
+
+        // @phpstan-ignore function.impossibleType
+        return is_callable($openSelf) ? $openSelf() : false;
+    }
+
+    private function offerSetup(string $targetPath, SymfonyStyle $io): void
+    {
+        $envFile = EnvFile::ofInstalledZebra();
+        foreach (['ZEBRA_BASE_URI', 'ZEBRA_TOKEN'] as $name) {
+            if (!EnvironmentSource::isExternal($name) && $envFile->get($name) === null) {
+                if (
+                    $this->hasTerminal() && $io->confirm('Set up the connection to Zebra now?')
+                ) {
+                    // In the installed zebra, because the source uses another .env file
+                    $this->launcher->run($targetPath, ['setup']);
+                } else {
+                    $io->writeln('Next step, set up the connection to Zebra: <info>zebra setup</info>');
+                }
+                return;
+            }
+        }
+    }
+
+    private function hasTerminal(): bool
+    {
+        return defined('STDIN') && is_resource(STDIN) && stream_isatty(STDIN);
     }
 
     /**
@@ -128,12 +243,6 @@ class InstallCommand extends Command
      */
     private function getSourcePhar(): ?string
     {
-        // Check if running from phar
-        $pharPath = \Phar::running(false);
-        if ($pharPath !== '') {
-            return $pharPath;
-        }
-
         // Try to find build/zebra relative to project root
         // Start from vendor/autoload.php location and go up
         $autoloadPath = $this->findAutoloadPath();
@@ -197,11 +306,6 @@ class InstallCommand extends Command
      */
     private function buildPhar(SymfonyStyle $io): bool
     {
-        // Don't try to build if we're already running from a phar
-        if (\Phar::running(false) !== '') {
-            return false;
-        }
-
         // Find project root
         $autoloadPath = $this->findAutoloadPath();
         if ($autoloadPath === null) {
@@ -364,15 +468,7 @@ class InstallCommand extends Command
             return '~/.bashrc';
         }
 
-        // Determine config file based on shell
-        if (str_contains($shell, 'zsh')) {
-            $home = getenv('HOME');
-            if ($home !== false && file_exists($home . DIRECTORY_SEPARATOR . '.zshrc')) {
-                return '~/.zshrc';
-            }
-        }
-
-        return '~/.bashrc';
+        return str_contains($shell, 'zsh') ? '~/.zshrc' : '~/.bashrc';
     }
 
     /**
@@ -382,15 +478,7 @@ class InstallCommand extends Command
      */
     private function getShellConfigFilePath(): string
     {
-        $homeDir = $this->getHomeDirectory();
-        $shell = getenv('SHELL');
-        $isZsh = $shell !== false && str_contains($shell, 'zsh');
-
-        if ($isZsh && file_exists($homeDir . DIRECTORY_SEPARATOR . '.zshrc')) {
-            return $homeDir . DIRECTORY_SEPARATOR . '.zshrc';
-        }
-
-        return $homeDir . DIRECTORY_SEPARATOR . '.bashrc';
+        return $this->getHomeDirectory() . DIRECTORY_SEPARATOR . basename($this->getShellConfigFile());
     }
 
     /**
@@ -400,22 +488,26 @@ class InstallCommand extends Command
      * @param string $installedZebra Path to the installed zebra executable (for display in messages)
      * @param string $installDir Directory where zebra is installed
      * @param SymfonyStyle $io
+     * @param bool $askFirst Whether to ask before the shell configuration is changed
      * @return void
      */
     private function setupAutocompletion(
         string $sourceZebra,
         string $installedZebra,
         string $installDir,
-        SymfonyStyle $io
+        SymfonyStyle $io,
+        bool $askFirst = false
     ): void {
         $homeDir = $this->getHomeDirectory();
         $completionScriptPath = $installDir . DIRECTORY_SEPARATOR . 'zebra_completion.sh';
         $shellConfigPath = $this->getShellConfigFilePath();
+        $shell = str_ends_with($shellConfigPath, '.zshrc') ? 'zsh' : 'bash';
+        $shellName = ucfirst($shell);
 
         // Generate completion script by executing the source zebra command
         try {
             // Use the source zebra (phar or bin/zebra) to generate the completion script
-            $command = escapeshellarg($sourceZebra) . ' completion bash';
+            $command = escapeshellarg($sourceZebra) . ' completion ' . $shell;
 
             // Use proc_open with timeout to avoid hanging
             $descriptorspec = [
@@ -518,20 +610,26 @@ class InstallCommand extends Command
                     $completionScriptDisplay
                 )
             ) {
-                $io->info('Bash autocompletion is already set up.');
+                $io->info(sprintf('%s autocompletion is already set up.', $shellName));
                 return;
             }
 
-            // Append source line to shell config
-            $sourceLine = "\n# Zebra CLI autocompletion\nsource {$completionScriptDisplay}\n";
+            $shellConfigDisplay = str_replace($homeDir, '~', $shellConfigPath);
+            if ($askFirst && !$io->confirm(sprintf('Add autocompletion to %s?', $shellConfigDisplay))) {
+                $io->writeln(sprintf('You can add this line yourself: source %s', $completionScriptDisplay));
+                return;
+            }
+
+            // Append source line to shell config. Zsh only knows completions after compinit.
+            $prepare = $shell === 'zsh' ? "(( \$+functions[compdef] )) || { autoload -Uz compinit && compinit }\n" : '';
+            $sourceLine = "\n# Zebra CLI autocompletion\n{$prepare}source {$completionScriptDisplay}\n";
             if (file_put_contents($shellConfigPath, $sourceLine, FILE_APPEND) === false) {
                 $io->warning('Could not update shell config file. You can manually add this line:');
                 $io->writeln(sprintf('    source %s', $completionScriptDisplay));
                 return;
             }
 
-            $shellConfigDisplay = str_replace($homeDir, '~', $shellConfigPath);
-            $io->success(sprintf('Bash autocompletion has been set up in %s', $shellConfigDisplay));
+            $io->success(sprintf('%s autocompletion has been set up in %s', $shellName, $shellConfigDisplay));
             $io->writeln('Reload your shell configuration with: source ' . $shellConfigDisplay);
         } catch (\Exception $e) {
             $io->warning(
@@ -539,7 +637,7 @@ class InstallCommand extends Command
             );
             $io->writeln('You can manually set it up by running:');
             $completionScriptDisplay = str_replace($homeDir, '~', $completionScriptPath);
-            $io->writeln(sprintf('    %s completion bash > %s', $installedZebra, $completionScriptDisplay));
+            $io->writeln(sprintf('    %s completion %s > %s', $installedZebra, $shell, $completionScriptDisplay));
             $io->writeln(sprintf('    echo "source %s" >> %s', $completionScriptDisplay, $shellConfigPath));
         }
     }

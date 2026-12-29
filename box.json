@@ -6,7 +6,8 @@
         "src"
     ],
     "files": [
-        "bin/zebra"
+        "bin/zebra",
+        "vendor/symfony/console/Resources/bin/hiddeninput.exe"
     ],
     "finder": [
         {

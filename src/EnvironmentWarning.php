@@ -11,9 +11,10 @@ final class EnvironmentWarning
 {
     public static function write(string $message): void
     {
-        // The shell completion merges the error output into its suggestions
-        $isCompletion = ($_SERVER['argv'][1] ?? null) === '_complete';
-        if ($isCompletion || getenv('PHPUNIT_RUNNING') !== false) {
+        // The shell completion merges the error output into its suggestions.
+        // The other commands help to set the missing variables.
+        $isUnwanted = in_array($_SERVER['argv'][1] ?? null, ['_complete', 'install', 'setup'], true);
+        if ($isUnwanted || getenv('PHPUNIT_RUNNING') !== false) {
             return;
         }
 

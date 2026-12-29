@@ -50,19 +50,36 @@ Every [release](https://github.com/tcrawf/zebra/releases/latest) contains these 
 
 All of them contain the same Zebra and use the same data and configuration.
 
+The files are command line programs: start them in a terminal, not with a double click.
+
 On Linux (on macOS, use `zebra-macos-aarch64`):
 
 ```bash
-mkdir -p ~/.local/bin
-curl -fL -o ~/.local/bin/zebra https://github.com/tcrawf/zebra/releases/latest/download/zebra-linux-x86_64
-chmod +x ~/.local/bin/zebra
+curl -fLO https://github.com/tcrawf/zebra/releases/latest/download/zebra-linux-x86_64
+chmod +x zebra-linux-x86_64
+./zebra-linux-x86_64 install
 ```
 
-On Windows, save the file as `zebra.exe` in a directory of your choice.
+On Windows, in PowerShell:
 
-Make sure the directory is in your PATH. The executables are not signed: macOS and Windows may warn about a file that was downloaded with a browser. On macOS, `xattr -d com.apple.quarantine ~/.local/bin/zebra` removes the block.
+```powershell
+curl.exe -fLO https://github.com/tcrawf/zebra/releases/latest/download/zebra-windows-x86_64.exe
+.\zebra-windows-x86_64.exe install
+```
 
-For Bash completion, run `zebra completion bash > ~/.local/bin/zebra_completion.sh` and add `source ~/.local/bin/zebra_completion.sh` to your `~/.bashrc`.
+With PHP, on every system:
+
+```bash
+curl -fLO https://github.com/tcrawf/zebra/releases/latest/download/zebra.phar
+php zebra.phar install
+```
+
+`install` copies the file to `~/.local/bin/zebra` (on Windows: `bin\zebra.exe` in your user directory), sets up the autocompletion of Bash or Zsh and offers to set up the connection to Zebra. Afterwards, you can delete the downloaded file.
+
+The executables are not signed. If you download them with a browser, the system may block them:
+
+- macOS: run `xattr -d com.apple.quarantine zebra-macos-aarch64` first.
+- Windows: start the file in a terminal. If "Windows protected your PC" appears, choose "More info" and "Run anyway".
 
 ### Via Composer (Packagist)
 
@@ -92,9 +109,9 @@ cd zebra
 composer install
 ```
 
-### Install the PHAR
+### Install from Source
 
-Install the PHAR to your system (optional, but highly recommended):
+Install your source to your system (optional, but highly recommended):
 
 ```bash
 ./bin/zebra install
@@ -128,11 +145,19 @@ Zebra uses three environment variables:
 2. **ZEBRA_BASE_URI**: The base URI for the Zebra API (e.g., `https://api.example.com`). It must use `https`, except for `localhost`, `127.0.0.1` and `[::1]`.
 3. **TZ**: Your timezone identifier (e.g., `Europe/Zurich`, `America/New_York`). Defaults to `Europe/Zurich` with a warning.
 
-You can set these in one of two ways:
+The easiest way is to let Zebra ask for them:
 
-#### Option 1: Environment Variables (recommended)
+```bash
+zebra setup
+```
 
-Add these lines to your shell profile:
+It tests the connection and saves the values in the `.env` file (see below), readable for you only. Run it again to change them, e.g. if your token has expired.
+
+You can also set them yourself in one of two ways:
+
+#### Option 1: Environment Variables
+
+They override the `.env` file, and every program that you start from the shell can read them. Add these lines to your shell profile:
 
 ```bash
 export ZEBRA_TOKEN=your_token_here
@@ -168,7 +193,8 @@ Zebra provides a command-line interface for tracking time. Activities belong to 
 ### Quick Start
 
 ```bash
-# First-time setup: choose your user and default role, then load projects and activities
+# First-time setup: set the connection, choose your user and default role, then load projects and activities
+zebra setup
 zebra user --init
 zebra refresh
 
@@ -276,7 +302,8 @@ Warnings and errors are printed to stderr. The pager only opens if the output is
 
 #### Installation & Maintenance
 
-- **install** - Build and install the zebra PHAR to a platform-appropriate directory
+- **install** - Install Zebra for the current user: a downloaded PHAR or executable installs itself, the source is built first
+- **setup** - Set the URL and the token of the Zebra API and test the connection
 - **self-update** - Update the installed PHAR or standalone executable to the latest release (`--check` only checks)
 - **completion** - Dump the shell completion script
 - **migrate-frames** - Migrate frames from the old storage format
