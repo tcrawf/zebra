@@ -13,3 +13,17 @@ updates:
     # Skip releases younger than a week: a hijacked release is usually found by then.
     cooldown:
       default-days: 7
+
+  - package-ecosystem: composer
+    directory: /
+    schedule:
+      interval: monthly
+    # Minor and patch updates share one pull request; each major version gets its own.
+    groups:
+      composer-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+    # Does not delay security updates.
+    cooldown:
+      default-days: 7
