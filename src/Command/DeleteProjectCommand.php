@@ -243,12 +243,12 @@ class DeleteProjectCommand extends Command
             return null;
         }
 
-        // If exact match found, return it
-        foreach ($localProjects as $project) {
-            if (ProjectResolver::isSameName($project->name, $identifier)) {
-                return $project;
-            }
-        }
+        // An exact match wins, but several projects can have the same name and the wrong one must not be deleted
+        $exactMatches = array_filter(
+            $localProjects,
+            static fn(ProjectInterface $project) => ProjectResolver::isSameName($project->name, $identifier)
+        );
+        $localProjects = $exactMatches ?: $localProjects;
 
         if (count($localProjects) === 1) {
             return reset($localProjects);

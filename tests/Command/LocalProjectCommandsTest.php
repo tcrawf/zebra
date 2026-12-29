@@ -132,6 +132,21 @@ class LocalProjectCommandsTest extends TestCase
         }
     }
 
+    public function testDeletingRefusesANameThatSeveralProjectsHave(): void
+    {
+        $first = $this->projects->create('Twin', '');
+        $second = $this->projects->create('twin', '');
+        $this->projects->create('Twin Peaks', '');
+
+        $tester = $this->runCommand($this->deleteProjectCommand(), ['project' => 'Twin', '--force' => true]);
+
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString($first->entityKey->toString(), $tester->getDisplay());
+        $this->assertStringContainsString($second->entityKey->toString(), $tester->getDisplay());
+        $this->assertStringNotContainsString('Peaks', $tester->getDisplay());
+        $this->assertCount(3, $this->projects->getByNameLike('twin'));
+    }
+
     /**
      * @param array<string, mixed> $input
      */
