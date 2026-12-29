@@ -15,7 +15,6 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Autocompletion\TimesheetAutocompletion;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetFactory;
-use Tcrawf\Zebra\Uuid\Uuid;
 
 class TimesheetMergeCommand extends Command
 {
@@ -70,8 +69,25 @@ class TimesheetMergeCommand extends Command
         }
 
         if (!empty($notFound)) {
-            $io->error('The following timesheets were not found: ' . implode(', ', $notFound));
+            $io->error(PlainText::removeControlSequences(
+                'The following timesheets were not found: ' . implode(', ', $notFound)
+            ));
             return Command::FAILURE;
+        }
+
+        // Validate all timesheets have the same date, the hours of one day must not move to another
+        $firstDate = $timesheets[0]->date->format('Y-m-d');
+        foreach ($timesheets as $timesheet) {
+            if ($timesheet->date->format('Y-m-d') !== $firstDate) {
+                $io->error(sprintf(
+                    'Timesheet %s is on %s, but the first timesheet is on %s. Only timesheets of the same day can be ' .
+                    'merged. To move one, use "timesheet:edit" with the option --date.',
+                    $timesheet->uuid,
+                    $timesheet->date->format('Y-m-d'),
+                    $firstDate
+                ));
+                return Command::FAILURE;
+            }
         }
 
         // Validate all timesheets have the same activity
@@ -79,22 +95,22 @@ class TimesheetMergeCommand extends Command
         foreach ($timesheets as $index => $timesheet) {
             if ($timesheet->activity->entityKey->toString() !== $firstActivityKey) {
                 $io->error(
-                    sprintf(
+                    PlainText::removeControlSequences(sprintf(
                         'Timesheet %s has a different activity (%s) than the first timesheet (%s). ' .
                         'All timesheets must have the same activity to merge.',
                         $timesheet->uuid,
                         $timesheet->activity->name,
                         $timesheets[0]->activity->name
-                    )
+                    ))
                 );
                 return Command::FAILURE;
             }
         }
 
         // Validate all timesheets have the same role
-        $firstRoleId = $timesheets[0]->role?->id;
+        $firstRoleId = $timesheets[0]->roleId;
         foreach ($timesheets as $timesheet) {
-            $roleId = $timesheet->role?->id;
+            $roleId = $timesheet->roleId;
             if ($roleId !== $firstRoleId) {
                 $io->error(
                     sprintf(
@@ -105,6 +121,14 @@ class TimesheetMergeCommand extends Command
                         $firstRoleId !== null ? (string) $firstRoleId : 'null'
                     )
                 );
+                return Command::FAILURE;
+            }
+        }
+
+        // Validate all timesheets have the same type
+        foreach ($timesheets as $timesheet) {
+            if ($timesheet->individualAction !== $timesheets[0]->individualAction) {
+                $io->error('Timesheets that are individual actions cannot be merged with other timesheets.');
                 return Command::FAILURE;
             }
         }
@@ -144,7 +168,7 @@ class TimesheetMergeCommand extends Command
                 $timesheet->uuid,
                 $timesheet->date->format('Y-m-d'),
                 $timesheet->time,
-                $timesheet->description
+                PlainText::format($timesheet->description)
             ));
             $totalTime += $timesheet->time;
             $descriptions[] = $timesheet->description;
@@ -153,11 +177,11 @@ class TimesheetMergeCommand extends Command
 
         $io->writeln('');
         $io->writeln('<info>Merged timesheet will have:</info>');
-        $io->writeln(sprintf('  Activity: %s', $timesheets[0]->activity->name));
-        $io->writeln(sprintf('  Role: %s', $timesheets[0]->role !== null ? $timesheets[0]->role->name : 'Individual'));
+        $io->writeln(sprintf('  Activity: %s', PlainText::format($timesheets[0]->activity->name)));
+        $io->writeln(sprintf('  Role: %s', PlainText::format($timesheets[0]->role->name ?? 'Individual')));
         $io->writeln(sprintf('  Date: %s', $keptTimesheet->date->format('Y-m-d')));
         $io->writeln(sprintf('  Total Time: %.2f hours', $totalTime));
-        $io->writeln(sprintf('  Combined Description: %s', implode(' | ', $descriptions)));
+        $io->writeln(sprintf('  Combined Description: %s', PlainText::format(implode(' | ', $descriptions))));
 
         if ($keptTimesheet->zebraId !== null) {
             $io->note(sprintf(
@@ -222,7 +246,8 @@ class TimesheetMergeCommand extends Command
             $uniqueFrameUuids = array_values(array_unique($allFrameUuids));
 
             // Create merged timesheet, it replaces the kept one
-            $mergedTimesheet = TimesheetFactory::create(
+            $mergedTimesheet = TimesheetFactory::change(
+                $keptTimesheet,
                 $keptTimesheet->activity,
                 $mergedDescription,
                 $mergedClientDescription,
@@ -231,9 +256,6 @@ class TimesheetMergeCommand extends Command
                 $keptTimesheet->role,
                 $keptTimesheet->individualAction,
                 $uniqueFrameUuids,
-                $keptTimesheet->zebraId,
-                null, // The current time makes sure that the next push updates Zebra
-                Uuid::fromHex($keptTimesheet->uuid),
                 $keptTimesheet->doNotSync
             );
 
@@ -257,7 +279,7 @@ class TimesheetMergeCommand extends Command
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error(sprintf('Failed to merge timesheets: %s', $e->getMessage()));
+            $io->error(PlainText::removeControlSequences('Failed to merge timesheets: ' . $e->getMessage()));
             return Command::FAILURE;
         }
     }
