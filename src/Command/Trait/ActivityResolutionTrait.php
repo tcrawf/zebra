@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Command\Trait;
 
+use Symfony\Component\Console\Exception\MissingInputException;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Activity\ActivityInterface;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
@@ -86,15 +87,19 @@ trait ActivityResolutionTrait
             }
         }
 
-        if ($activityMatches === [] && $activitiesFromProjects === [] && $this->shouldIncludeInactiveProjects()) {
+        if ($this->shouldIncludeInactiveProjects()) {
+            $isNothingFound = $activityMatches === [] && $activitiesFromProjects === [];
             $search = strtolower($identifier);
             $contains = static fn(?string $text): bool => str_contains(strtolower($text ?? ''), $search);
-            $activityMatches = array_filter(
-                $this->getActivityRepository()->all(false),
-                static fn(ActivityInterface $activity): bool => $contains($activity->alias)
-            );
+            if ($isNothingFound) {
+                $activityMatches = array_filter(
+                    $this->getActivityRepository()->all(false),
+                    static fn(ActivityInterface $activity): bool => $contains($activity->alias)
+                );
+            }
             foreach ($this->getProjectRepository()->all([]) as $project) {
-                if ($contains($project->name)) {
+                // The full name of an inactive project must not silently select an active one with a similar name
+                if (strtolower($project->name) === $search || ($isNothingFound && $contains($project->name))) {
                     array_push($activitiesFromProjects, ...$project->activities);
                 }
             }
@@ -231,17 +236,21 @@ trait ActivityResolutionTrait
 
         // Prompt for activity number
         $maxIndex = $index;
-        $selectedNumber = $io->ask(
-            "Please select an activity (1-{$maxIndex}):",
-            null,
-            static function ($value) use ($maxIndex): int {
-                $num = (int) $value;
-                if ($num < 1 || $num > $maxIndex) {
-                    throw new \InvalidArgumentException("Please enter a number between 1 and {$maxIndex}");
+        try {
+            $selectedNumber = $io->ask(
+                "Please select an activity (1-{$maxIndex}):",
+                null,
+                static function ($value) use ($maxIndex): int {
+                    $num = (int) $value;
+                    if ($num < 1 || $num > $maxIndex) {
+                        throw new \InvalidArgumentException("Please enter a number between 1 and {$maxIndex}");
+                    }
+                    return $num;
                 }
-                return $num;
-            }
-        );
+            );
+        } catch (MissingInputException) {
+            $selectedNumber = null;
+        }
 
         // Without interactive input, nothing is asked and the answer is empty
         if ($selectedNumber === null) {

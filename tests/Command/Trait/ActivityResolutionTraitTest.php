@@ -89,6 +89,16 @@ class ActivityResolutionTraitTest extends TestCase
         $this->assertStringContainsString("Multiple activities found matching 'coding'", $this->output->fetch());
     }
 
+    public function testInputThatEndsBeforeTheAnswerIsExplained(): void
+    {
+        $project = $this->project(100, 'App', [$this->activity(1, 'First'), $this->activity(2, 'Second')]);
+
+        $this->expectException(AmbiguousInputException::class);
+        $this->expectExceptionMessage("Several activities match 'app'");
+
+        $this->resolve('app', [], [], [$project]);
+    }
+
     public function testOutOfRangeSelectionIsAskedAgain(): void
     {
         $project = $this->project(100, 'App', [$this->activity(1, 'First'), $this->activity(2, 'Second')]);

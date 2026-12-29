@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Command\Trait;
 
+use Symfony\Component\Console\Exception\MissingInputException;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Question\ChoiceQuestion;
 use Symfony\Component\Console\Style\SymfonyStyle;
@@ -123,15 +124,16 @@ trait RoleResolutionTrait
         array $roles,
         string $reason
     ): RoleInterface {
+        $noAnswer = new AmbiguousInputException(sprintf(
+            '%s Choose one by ID with --role: %s',
+            $reason,
+            implode(', ', array_map(
+                static fn(RoleInterface $role): string => "{$role->id} ({$role->name})",
+                $roles
+            ))
+        ));
         if (!$input->isInteractive()) {
-            throw new AmbiguousInputException(sprintf(
-                '%s Choose one by ID with --role: %s',
-                $reason,
-                implode(', ', array_map(
-                    static fn(RoleInterface $role): string => "{$role->id} ({$role->name})",
-                    $roles
-                ))
-            ));
+            throw $noAnswer;
         }
 
         $names = array_count_values(array_map(static fn(RoleInterface $role): string => $role->name, $roles));
@@ -142,10 +144,14 @@ trait RoleResolutionTrait
             $rolesByLabel[PlainText::format($label)] = $role;
         }
 
-        $label = $io->askQuestion(new ChoiceQuestion(
-            PlainText::format($reason) . ' Please select a role:',
-            array_map(strval(...), array_keys($rolesByLabel))
-        ));
+        try {
+            $label = $io->askQuestion(new ChoiceQuestion(
+                PlainText::format($reason) . ' Please select a role:',
+                array_map(strval(...), array_keys($rolesByLabel))
+            ));
+        } catch (MissingInputException) {
+            throw $noAnswer;
+        }
 
         return $rolesByLabel[$label];
     }

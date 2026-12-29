@@ -79,6 +79,14 @@ class RoleResolutionTraitTest extends TestCase
         $this->resolve($option, interactive: false);
     }
 
+    public function testInputThatEndsBeforeTheAnswerListsTheRoles(): void
+    {
+        $this->expectException(AmbiguousInputException::class);
+        $this->expectExceptionMessage('--role: 1 (Developer), 2 (Designer)');
+
+        $this->resolve('De');
+    }
+
     /**
      * @return array<string, array{string|null}>
      */

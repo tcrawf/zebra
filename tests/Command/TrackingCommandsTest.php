@@ -196,6 +196,23 @@ class TrackingCommandsTest extends TrackingTestCase
         $this->assertSame('5', $this->frames->all()[0]->activityKey->toString());
     }
 
+    public function testNameOfInactiveProjectDoesNotSelectSimilarActiveProject(): void
+    {
+        $this->setProjects([
+            ['id' => 1, 'name' => 'Shop', 'status' => 0, 'activities' => [['id' => 5, 'name' => 'Old']]],
+            ['id' => 2, 'name' => 'Shop Relaunch', 'status' => 1, 'activities' => [['id' => 6, 'name' => 'New']]],
+        ]);
+
+        $this->assertSame(1, $this->add([
+            'activity' => ['shop'],
+            '--from' => '2026-03-10 09:00',
+            '--to' => '2026-03-10 10:00',
+        ]));
+        $this->assertStringContainsString('Shop (inactive) - Old', $this->display);
+        $this->assertStringContainsString('Shop Relaunch (active) - New', $this->display);
+        $this->assertSame([], $this->frames->all());
+    }
+
     /**
      * @param array<string, mixed> $input
      */
