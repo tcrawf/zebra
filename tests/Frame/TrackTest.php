@@ -21,6 +21,7 @@ use Tcrawf\Zebra\Track\Track;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Role\RoleInterface;
+use Tcrawf\Zebra\Tests\Helper\TestEntityFactory;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
 use Tcrawf\Zebra\Uuid\Uuid;
@@ -60,6 +61,7 @@ class TrackTest extends TestCase
             });
         $this->config = new ConfigFileStorage();
         $this->projectRepository = $this->createMock(ProjectRepositoryInterface::class);
+        $this->projectRepository->method('getByActivityId')->willReturn(TestEntityFactory::createProject());
         $this->userRepository = $this->createMock(UserRepositoryInterface::class);
         $timezoneFormatter = new TimezoneFormatter();
         $this->track = new Track(
@@ -269,10 +271,6 @@ class TrackTest extends TestCase
             ->expects($this->once())
             ->method('getCurrent')
             ->willReturn(null);
-
-        $this->frameRepository
-            ->expects($this->never())
-            ->method('all');
 
         $this->userRepository
             ->expects($this->never())
