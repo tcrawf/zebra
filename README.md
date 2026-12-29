@@ -215,9 +215,9 @@ zebra timesheet:push
 
 #### Backup & Restore
 
-- **backup** - Backup frames, timesheets, and local projects (automatic daily backups enabled)
-- **restore** - Restore from a backup
-- **delete-backup** - Delete a backup
+- **backup** - Backup frames, timesheets, local projects, tasks, the configuration and the running frame (automatic daily backups enabled)
+- **restore** - Restore from a backup (`--type=frames`, `timesheets`, `local-projects`, `tasks`, `config` or `current-frame`)
+- **delete-backup** - Delete a backup, or all backups older than a number of days (`--older-than=30`). The newest backup of each type is always kept.
 
 #### Installation & Maintenance
 
@@ -301,6 +301,7 @@ zebra/
 ├── bin/                 # CLI entry points
 ├── src/                 # Source code
 │   ├── Activity/        # Activity domain
+│   ├── Backup/          # Backup and restore of the data files
 │   ├── Cache/           # Cache management
 │   ├── Client/          # HTTP client and API exceptions
 │   ├── Command/         # CLI commands
@@ -454,7 +455,7 @@ The [release workflow](.github/workflows/release.yml) then runs the tests, build
 - **Frames**: `~/.zebra/frames.json` and `~/.zebra/current_frame.json` (managed automatically)
 - **Timesheets**: `~/.zebra/timesheets.json` (managed automatically)
 - **Local Projects**: `~/.zebra/local-projects.json` (managed automatically)
-- **Tasks**: `~/.zebra/tasks.json` (managed automatically, not included in backups)
+- **Tasks**: `~/.zebra/tasks.json` (managed automatically)
 - **Backups**: `~/.zebra/backups/` (managed automatically)
 
 ## Timezone Handling
@@ -505,8 +506,12 @@ If a command stops with the message that a file is damaged, Zebra could not read
 
 - Backups are automatically created daily when you run any command
 - Manual backups can be created with `zebra backup`
-- Use `zebra restore` to restore from a backup
-- Backup files are stored in `~/.zebra/backups/`
+- If a data file is damaged, the automatic backup is incomplete and Zebra shows a warning until you repair or restore the file
+- Use `zebra restore` to restore from a backup, for example `zebra restore --type=frames`. Zebra first makes a backup of the current file.
+- Restored timesheets keep their link to Zebra if they were pushed after the backup. Read the warnings before the next push, because some entries may already be in Zebra.
+- A running frame can only be restored when no other frame is running
+- Backup files are stored in `~/.zebra/backups/` with names like `frames-2025-01-31_08-00-00-UTC.json`
+- Before a migration of old data, Zebra also makes a backup
 
 ## License
 

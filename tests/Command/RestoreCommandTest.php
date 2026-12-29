@@ -4,9 +4,14 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Tests\Command;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Tester\CommandTester;
+use Tcrawf\Zebra\Backup\Backup;
+use Tcrawf\Zebra\Backup\BackupException;
+use Tcrawf\Zebra\Backup\BackupStorage;
+use Tcrawf\Zebra\Backup\BackupType;
 use Tcrawf\Zebra\Command\RestoreCommand;
 use Tcrawf\Zebra\Config\ConfigFileStorage;
 
@@ -331,6 +336,185 @@ class RestoreCommandTest extends TestCase
         $this->assertStringContainsString('Backup filename', $normalizedOutput);
         $this->assertStringContainsString('match type', $normalizedOutput);
         $this->assertStringContainsString('frames', $normalizedOutput);
+    }
+
+    #[DataProvider('damagedBackups')]
+    public function testRejectsBackupWithWrongStructure(string $content): void
+    {
+        $this->writeData('frames.json', '{"abcdef12":{"uuid":"abcdef12"}}');
+        $this->writeData('backups/frames-old.json', $content);
+
+        $this->commandTester->execute(['backup' => 'frames-old.json', '--type' => 'frames']);
+
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('Wrong structure', $this->commandTester->getDisplay());
+        $this->assertSame(['abcdef12' => ['uuid' => 'abcdef12']], $this->readData('frames.json'));
+    }
+
+    /**
+     * @return array<array{string}>
+     */
+    public static function damagedBackups(): array
+    {
+        return [['"oops"'], ['3'], ['null'], ['{"a":"b"}'], ['[{"uuid":"abcdef12"}]']];
+    }
+
+    public function testRejectsPath(): void
+    {
+        $this->writeData('backups/frames-x/file.json', '{}');
+        $this->writeData('evil.json', '{}');
+
+        $this->commandTester->execute(['backup' => 'frames-x/../../evil.json', '--type' => 'frames']);
+
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('is not a backup filename', $this->commandTester->getDisplay());
+        $this->assertFileDoesNotExist($this->tempDir . '/.zebra/frames.json');
+    }
+
+    public function testListsBackupsWithOtherNames(): void
+    {
+        $this->writeData('backups/frames-manual-old.json', '{"abcdef12":{"uuid":"abcdef12"}}');
+        $this->writeData('backups/frames-2024-13-45_99-99-99-UTC.json', '{}');
+        $this->writeData('backups/frames-2024-01-15_14-30-45-UTC.json', '{}');
+
+        $this->commandTester->setInputs(['1']);
+        $this->commandTester->execute(['--type' => 'frames']);
+
+        $this->assertSame(0, $this->commandTester->getStatusCode(), $this->commandTester->getDisplay());
+        $this->assertArrayHasKey('abcdef12', $this->readData('frames.json'));
+    }
+
+    public function testRestoresNothingWithoutSafetyCopy(): void
+    {
+        $this->writeData('frames.json', '{"abcdef12":{"uuid":"abcdef12"}}');
+        $this->writeData('backups/frames-old.json', '{}');
+        $backups = new class extends BackupStorage {
+            public function create(BackupType $type, bool $allowDamaged = false): ?Backup
+            {
+                throw new BackupException('The disk is full');
+            }
+        };
+        $tester = new CommandTester(new RestoreCommand(new ConfigFileStorage(), $backups));
+
+        $tester->execute(['backup' => 'frames-old.json', '--type' => 'frames']);
+
+        $this->assertSame(1, $tester->getStatusCode());
+        $this->assertStringContainsString('Nothing was restored', $tester->getDisplay());
+        $this->assertArrayHasKey('abcdef12', $this->readData('frames.json'));
+    }
+
+    public function testKeepsCopyOfDamagedFile(): void
+    {
+        $this->writeData('frames.json', '{"abcdef12": {"uu');
+        $this->writeData('backups/frames-old.json', '{"abcdef34":{"uuid":"abcdef34"}}');
+
+        $this->commandTester->execute(['backup' => 'frames-old.json', '--type' => 'frames']);
+
+        $this->assertSame(0, $this->commandTester->getStatusCode());
+        $this->assertArrayHasKey('abcdef34', $this->readData('frames.json'));
+        $copies = glob($this->tempDir . '/.zebra/backups/frames-*-UTC.json');
+        $this->assertCount(1, $copies);
+        $this->assertSame('{"abcdef12": {"uu', file_get_contents($copies[0]));
+    }
+
+    public function testTimesheetsKeepTheirLinkToZebra(): void
+    {
+        $timesheet = static fn(string $uuid, ?int $zebraId, string $description): array => [
+            'uuid' => $uuid,
+            'zebraId' => $zebraId,
+            'date' => '2024-01-15',
+            'time' => 1.5,
+            'description' => $description,
+        ];
+        $this->writeData('timesheets.json', (string) json_encode([
+            'abcdef01' => $timesheet('abcdef01', 1001, 'Pushed after the backup'),
+            'abcdef02' => $timesheet('abcdef02', 1002, 'Created after the backup <info>'),
+            'abcdef03' => $timesheet('abcdef03', null, 'Never pushed'),
+        ]));
+        $this->writeData('backups/timesheets-old.json', (string) json_encode([
+            'abcdef01' => $timesheet('abcdef01', null, 'Old text'),
+            'abcdef04' => $timesheet('abcdef04', null, 'Deleted after the backup'),
+        ]));
+
+        $this->commandTester->execute(['backup' => 'timesheets-old.json', '--type' => 'timesheets']);
+
+        $this->assertSame(0, $this->commandTester->getStatusCode());
+        $restored = $this->readData('timesheets.json');
+        $this->assertSame(['abcdef01', 'abcdef04'], array_keys($restored));
+        $this->assertSame(1001, $restored['abcdef01']['zebraId']);
+        $this->assertSame('Old text', $restored['abcdef01']['description']);
+        $this->assertNull($restored['abcdef04']['zebraId']);
+
+        $display = $this->commandTester->getDisplay();
+        $this->assertStringContainsString('Zebra ID 1002, Created after the backup <info>', $display);
+        $this->assertStringContainsString('Deleted after the backup', $display);
+        $this->assertStringNotContainsString('Never pushed', $display);
+    }
+
+    public function testWarnsAboutDuplicatesWhenCurrentTimesheetsAreDamaged(): void
+    {
+        $this->writeData('timesheets.json', '{"abcdef01"');
+        $this->writeData('backups/timesheets-old.json', '{"abcdef04":{"uuid":"abcdef04","zebraId":null}}');
+
+        $this->commandTester->execute(['backup' => 'timesheets-old.json', '--type' => 'timesheets']);
+
+        $this->assertSame(0, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('timesheets.json was damaged', $this->commandTester->getDisplay());
+        $this->assertArrayHasKey('abcdef04', $this->readData('timesheets.json'));
+    }
+
+    public function testRestoresTasksAndConfig(): void
+    {
+        $this->writeData('backups/tasks-2024-01-15_14-30-45-UTC.json', '{"abcdef12":{"summary":"Test"}}');
+        $this->writeData('backups/config-2024-01-15_14-30-45-UTC.json', '{"user":{"id":7}}');
+
+        foreach (['tasks', 'config'] as $type) {
+            $this->commandTester->execute(['backup' => "$type-2024-01-15_14-30-45-UTC.json", '--type' => $type]);
+            $this->assertSame(0, $this->commandTester->getStatusCode());
+        }
+
+        $this->assertSame('Test', $this->readData('tasks.json')['abcdef12']['summary']);
+        $this->assertSame(7, $this->readData('../.config/zebra/config.json')['user']['id']);
+    }
+
+    public function testRestoresCurrentFrameOnlyWhenNoFrameIsRunning(): void
+    {
+        $this->writeData('current_frame.json', '{"uuid":"abcdef12"}');
+        $this->writeData('backups/current-frame-old.json', '{"uuid":"abcdef34"}');
+        $arguments = ['backup' => 'current-frame-old.json', '--type' => 'current-frame'];
+
+        $this->commandTester->execute($arguments);
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('A frame is running', $this->commandTester->getDisplay());
+
+        $this->writeData('current_frame.json', '[]');
+        $this->writeData('frames.json', '{"abcdef34":{"uuid":"abcdef34"}}');
+        $this->commandTester->execute($arguments);
+        $this->assertSame(1, $this->commandTester->getStatusCode());
+        $this->assertStringContainsString('already stopped', $this->commandTester->getDisplay());
+
+        $this->writeData('frames.json', '{}');
+        $this->commandTester->execute($arguments);
+        $this->assertSame(0, $this->commandTester->getStatusCode());
+        $this->assertSame('abcdef34', $this->readData('current_frame.json')['uuid']);
+    }
+
+    private function writeData(string $path, string $content): void
+    {
+        putenv('HOME=' . $this->tempDir);
+        $path = $this->tempDir . '/.zebra/' . $path;
+        if (!is_dir(dirname($path))) {
+            mkdir(dirname($path), 0700, true);
+        }
+        file_put_contents($path, $content);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function readData(string $path): array
+    {
+        return json_decode((string) file_get_contents($this->tempDir . '/.zebra/' . $path), true);
     }
 
     /**

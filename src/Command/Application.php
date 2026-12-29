@@ -8,6 +8,7 @@ use Symfony\Component\Console\Application as SymfonyApplication;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Question\ConfirmationQuestion;
 use Symfony\Component\Console\Style\SymfonyStyle;
@@ -441,7 +442,7 @@ class Application extends SymfonyApplication
                         $migratedCount = $migrationService->migrateFrames();
                         $io->success(sprintf('Successfully migrated %d frame(s).', $migratedCount));
                     } catch (\Exception $e) {
-                        $io->error(sprintf('Migration failed: %s', $e->getMessage()));
+                        $io->error(sprintf('Migration failed: %s', PlainText::format($e->getMessage())));
                         return Command::FAILURE;
                     }
                 } else {
@@ -482,7 +483,7 @@ class Application extends SymfonyApplication
                         $migratedCount = $timesheetMigrationService->migrateTimesheets();
                         $io->success(sprintf('Successfully migrated %d timesheet(s).', $migratedCount));
                     } catch (\Exception $e) {
-                        $io->error(sprintf('Migration failed: %s', $e->getMessage()));
+                        $io->error(sprintf('Migration failed: %s', PlainText::format($e->getMessage())));
                         return Command::FAILURE;
                     }
                 } else {
@@ -494,12 +495,12 @@ class Application extends SymfonyApplication
 
         // Skip the daily backup if no command is specified, for help and completion requests, and for the
         // commands that manage backups themselves
-        $commandsWithoutBackup = ['backup', 'restore', 'list', 'help', '_complete'];
+        $commandsWithoutBackup = ['backup', 'restore', 'list', 'help', 'completion', '_complete'];
         if ($commandName !== null && !in_array($commandName, $commandsWithoutBackup, true)) {
             // Check if backup exists for today
             if (!$this->backupCommand->hasBackupForToday()) {
-                // Silently create backup for today
-                $this->backupCommand->executeSilently();
+                $errorOutput = $output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output;
+                $this->backupCommand->executeSilently($errorOutput);
             }
         }
 

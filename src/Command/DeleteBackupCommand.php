@@ -10,16 +10,21 @@ use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
-use Symfony\Component\Console\Question\ChoiceQuestion;
 use Symfony\Component\Console\Question\ConfirmationQuestion;
 use Symfony\Component\Console\Style\SymfonyStyle;
-use Tcrawf\Zebra\FileStorage\HomeDirectoryTrait;
+use Tcrawf\Zebra\Backup\Backup;
+use Tcrawf\Zebra\Backup\BackupException;
+use Tcrawf\Zebra\Backup\BackupStorage;
+use Tcrawf\Zebra\Backup\BackupType;
 
 class DeleteBackupCommand extends Command
 {
-    use HomeDirectoryTrait;
+    private const int DEFAULT_DAYS = 30;
 
-    private const string BACKUPS_DIRECTORY = 'backups';
+    public function __construct(private readonly BackupStorage $backups = new BackupStorage())
+    {
+        parent::__construct();
+    }
 
     protected function configure(): void
     {
@@ -41,7 +46,9 @@ class DeleteBackupCommand extends Command
                 'older-than',
                 null,
                 InputOption::VALUE_OPTIONAL,
-                'Delete backups older than specified number of days (default: 30 if option provided without value)'
+                'Delete backups older than specified number of days, except the newest of each type ' .
+                '(30 days if option provided without value)',
+                false
             );
     }
 
@@ -50,264 +57,167 @@ class DeleteBackupCommand extends Command
         $io = new SymfonyStyle($input, $output);
 
         try {
-            $homeDir = $this->getHomeDirectory();
-            $zebraDir = $homeDir . DIRECTORY_SEPARATOR . '.zebra';
-            $backupsDir = $zebraDir . DIRECTORY_SEPARATOR . self::BACKUPS_DIRECTORY;
-
-            // Check if backups directory exists
-            if (!is_dir($backupsDir)) {
+            if (!is_dir($this->backups->getDirectory())) {
                 $io->error('No backups directory found. No backups available to delete.');
                 return Command::FAILURE;
             }
 
-            // Check if --older-than option is used
-            if ($input->hasParameterOption(['--older-than'], true)) {
-                // Delete backups older than specified days
-                $olderThanDays = $input->getOption('older-than');
-                // If option provided without value, default to 30 days
-                $days = $olderThanDays === null ? 30 : (int) $olderThanDays;
-                return $this->deleteOldBackups($io, $input, $backupsDir, $days);
+            $name = $input->getArgument('backup');
+
+            // The option is null if it was given without a value
+            $olderThan = $input->getOption('older-than');
+            if ($olderThan !== false) {
+                if ($name !== null) {
+                    $io->error('Use either a backup filename or --older-than, not both.');
+                    return Command::FAILURE;
+                }
+                $days = (string) ($olderThan ?? self::DEFAULT_DAYS);
+                if (!preg_match('/^[1-9]\d{0,5}$/', $days)) {
+                    $io->error(sprintf(
+                        'Invalid value "%s" for --older-than. Use a number of days from 1 to 999999.',
+                        PlainText::format($days)
+                    ));
+                    return Command::FAILURE;
+                }
+
+                return $this->deleteOldBackups($io, $input, (int) $days);
             }
 
-            // Single backup deletion mode
-            // Get backup filename from argument or prompt
-            $backupFilename = $input->getArgument('backup');
-
-            if ($backupFilename === null) {
-                // Interactive mode: list backups and let user choose
-                $backup = $this->selectBackup($io, $input, $backupsDir);
+            if ($name !== null) {
+                $backup = $this->backups->get($name);
+            } else {
+                $backups = $this->backups->all();
+                if ($backups === []) {
+                    $io->error('No backup files found.');
+                    return Command::FAILURE;
+                }
+                $backup = BackupChooser::choose($io, $input, 'Please select a backup to delete:', $backups);
                 if ($backup === null) {
                     return Command::FAILURE;
                 }
-                $backupFilename = $backup;
             }
 
-            // Validate backup file exists
-            $backupPath = $backupsDir . DIRECTORY_SEPARATOR . $backupFilename;
-            if (!file_exists($backupPath)) {
-                $io->error(sprintf('Backup file not found: %s', $backupPath));
-                return Command::FAILURE;
+            $question = sprintf('Are you sure you want to delete backup "%s"? (y/N): ', $backup->name);
+            $exitCode = $this->confirm($io, $input, $question);
+            if ($exitCode !== null) {
+                return $exitCode;
             }
 
-            // Confirm deletion unless --force flag is set
-            if (!$input->getOption('force')) {
-                if (!$input->isInteractive()) {
-                    $io->error('Deletion requires confirmation. Use --force flag for non-interactive mode.');
-                    return Command::FAILURE;
-                }
+            $this->backups->delete($backup);
+            $io->success(sprintf('Backup deleted: %s', PlainText::format($backup->name)));
 
-                $question = new ConfirmationQuestion(
-                    sprintf('Are you sure you want to delete backup "%s"? (y/N): ', $backupFilename),
-                    false
-                );
-
-                if (!$io->askQuestion($question)) {
-                    $io->info('Deletion cancelled.');
-                    return Command::SUCCESS;
-                }
-            }
-
-            // Delete the backup file
-            if (!unlink($backupPath)) {
-                $io->error(sprintf('Failed to delete backup: %s', $backupPath));
-                return Command::FAILURE;
-            }
-
-            $io->success(sprintf('Backup deleted: %s', $backupFilename));
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->error(sprintf('Delete failed: %s', $e->getMessage()));
+            $io->error(sprintf('Delete failed: %s', PlainText::format($e->getMessage())));
             return Command::FAILURE;
         }
     }
 
-    /**
-     * Select a backup interactively from available backups.
-     *
-     * @param SymfonyStyle $io
-     * @param InputInterface $input
-     * @param string $backupsDir
-     * @return string|null Backup filename or null if cancelled
-     */
-    private function selectBackup(SymfonyStyle $io, InputInterface $input, string $backupsDir): ?string
+    private function deleteOldBackups(SymfonyStyle $io, InputInterface $input, int $days): int
     {
-        // Get all backup files (both frames and timesheets)
-        $framesBackups = glob($backupsDir . DIRECTORY_SEPARATOR . 'frames-*.json');
-        $timesheetsBackups = glob($backupsDir . DIRECTORY_SEPARATOR . 'timesheets-*.json');
-        $backupFiles = array_merge($framesBackups ?: [], $timesheetsBackups ?: []);
-
-        if (empty($backupFiles)) {
-            $io->error('No backup files found.');
-            return null;
-        }
-
-        // Sort backups by filename (newest first, since filename contains timestamp)
-        rsort($backupFiles);
-
-        // Build options for choice question
-        $backupOptions = [];
-        $backupMap = [];
-
-        foreach ($backupFiles as $backupFile) {
-            $filename = basename($backupFile);
-
-            // Determine type and parse timestamp
-            $type = str_starts_with($filename, 'frames-') ? 'frames' : 'timesheets';
-            $prefix = $type === 'frames' ? 'frames-' : 'timesheets-';
-            $timestampPart = str_replace([$prefix, '-UTC.json'], '', $filename);
-
-            try {
-                $timestamp = Carbon::createFromFormat('Y-m-d_H-i-s', $timestampPart, 'UTC');
-
-                if ($timestamp !== null) {
-                    $displayName = sprintf(
-                        '[%s] %s (%s)',
-                        $type,
-                        $filename,
-                        $timestamp->format('Y-m-d H:i:s') . ' UTC'
-                    );
-                } else {
-                    $displayName = sprintf('[%s] %s', $type, $filename);
-                }
-            } catch (\Exception $e) {
-                // If parsing fails, just use the filename with type indicator
-                $displayName = sprintf('[%s] %s', $type, $filename);
-            }
-
-            $backupOptions[] = $displayName;
-            $backupMap[$displayName] = $filename;
-        }
-
-        // Check if input is interactive
-        if (!$input->isInteractive()) {
-            $io->error('Backup selection requires interactive mode. Please provide backup filename as argument.');
-            return null;
-        }
-
-        $question = new ChoiceQuestion(
-            'Please select a backup to delete:',
-            $backupOptions
-        );
-        $question->setErrorMessage('Invalid backup selection: %s');
-
-        try {
-            $selectedOption = $io->askQuestion($question);
-            return $backupMap[$selectedOption] ?? null;
-        } catch (\Exception $e) {
-            $io->error('Failed to read input: ' . $e->getMessage());
-            return null;
-        }
-    }
-
-    /**
-     * Delete backups older than specified number of days.
-     *
-     * @param SymfonyStyle $io
-     * @param InputInterface $input
-     * @param string $backupsDir
-     * @param int $days
-     * @return int
-     */
-    private function deleteOldBackups(SymfonyStyle $io, InputInterface $input, string $backupsDir, int $days): int
-    {
-        // Get cutoff date (days ago in UTC)
-        $cutoffDate = Carbon::now('UTC')->subDays($days);
-
-        // Get all backup files (both frames and timesheets)
-        $framesBackups = glob($backupsDir . DIRECTORY_SEPARATOR . 'frames-*.json');
-        $timesheetsBackups = glob($backupsDir . DIRECTORY_SEPARATOR . 'timesheets-*.json');
-        $backupFiles = array_merge($framesBackups ?: [], $timesheetsBackups ?: []);
-
-        if (empty($backupFiles)) {
-            $io->info('No backup files found.');
+        $oldBackups = $this->findOldBackups($days);
+        if ($oldBackups === []) {
+            $io->info(sprintf(
+                'No backups found older than %d days that can be deleted. The newest backup of each type is kept.',
+                $days
+            ));
             return Command::SUCCESS;
         }
 
-        // Find backups older than cutoff date
-        $oldBackups = [];
-        foreach ($backupFiles as $backupFile) {
-            $filename = basename($backupFile);
-
-            // Determine type and parse timestamp
-            $type = str_starts_with($filename, 'frames-') ? 'frames' : 'timesheets';
-            $prefix = $type === 'frames' ? 'frames-' : 'timesheets-';
-            $timestampPart = str_replace([$prefix, '-UTC.json'], '', $filename);
-
-            try {
-                $timestamp = Carbon::createFromFormat('Y-m-d_H-i-s', $timestampPart, 'UTC');
-
-                if ($timestamp !== null && $timestamp->lt($cutoffDate)) {
-                    $oldBackups[] = [
-                        'path' => $backupFile,
-                        'filename' => $filename,
-                        'type' => $type,
-                        'timestamp' => $timestamp,
-                    ];
-                }
-            } catch (\Exception $e) {
-                // Skip files that don't match the expected format
-                // This allows the command to work even if there are manually created
-                // backup files with different naming conventions
-                continue;
-            }
-        }
-
-        if (empty($oldBackups)) {
-            $io->info(sprintf('No backups found older than %d days.', $days));
-            return Command::SUCCESS;
-        }
-
-        // Sort by timestamp (oldest first)
-        usort($oldBackups, static fn($a, $b) => $a['timestamp']->timestamp <=> $b['timestamp']->timestamp);
-
-        // Display backups that will be deleted
         $io->writeln(sprintf('Found %d backup(s) older than %d days:', count($oldBackups), $days));
         foreach ($oldBackups as $backup) {
-            $io->writeln(sprintf(
-                '  - [%s] %s (%s UTC)',
-                $backup['type'],
-                $backup['filename'],
-                $backup['timestamp']->format('Y-m-d H:i:s')
-            ));
+            $io->writeln(sprintf('  - [%s] %s', $backup->type->value, PlainText::format($backup->describe())));
         }
 
-        // Confirm deletion unless --force flag is set
-        if (!$input->getOption('force')) {
-            if (!$input->isInteractive()) {
-                $io->error('Deletion requires confirmation. Use --force flag for non-interactive mode.');
-                return Command::FAILURE;
-            }
-
-            $question = new ConfirmationQuestion(
-                sprintf('Are you sure you want to delete %d backup(s)? (y/N): ', count($oldBackups)),
-                false
-            );
-
-            if (!$io->askQuestion($question)) {
-                $io->info('Deletion cancelled.');
-                return Command::SUCCESS;
-            }
+        $question = sprintf('Are you sure you want to delete %d backup(s)? (y/N): ', count($oldBackups));
+        $exitCode = $this->confirm($io, $input, $question);
+        if ($exitCode !== null) {
+            return $exitCode;
         }
 
-        // Delete old backups
-        $deletedCount = 0;
         $failedCount = 0;
-
         foreach ($oldBackups as $backup) {
-            if (unlink($backup['path'])) {
-                $deletedCount++;
-            } else {
+            try {
+                $this->backups->delete($backup);
+            } catch (BackupException $e) {
                 $failedCount++;
-                $io->warning(sprintf('Failed to delete backup: %s', $backup['filename']));
+                $io->warning(PlainText::format($e->getMessage()));
             }
         }
 
+        $deletedCount = count($oldBackups) - $failedCount;
         if ($failedCount > 0) {
             $io->error(sprintf('Deleted %d backup(s), failed to delete %d backup(s).', $deletedCount, $failedCount));
             return Command::FAILURE;
         }
 
         $io->success(sprintf('Deleted %d backup(s) older than %d days.', $deletedCount, $days));
+
         return Command::SUCCESS;
+    }
+
+    /**
+     * Backups with a timestamp before the given number of days, the oldest first.
+     * The newest backup of each type is never among them, nor the newest one that can be restored.
+     *
+     * @return list<Backup>
+     */
+    private function findOldBackups(int $days): array
+    {
+        $cutoff = Carbon::now('UTC')->subDays($days);
+        $oldBackups = [];
+
+        foreach (BackupType::cases() as $type) {
+            $hasUsable = false;
+            foreach ($this->backups->all($type) as $index => $backup) {
+                // Files with another name were made by hand, their age is unknown
+                if ($backup->createdAt === null) {
+                    continue;
+                }
+                if (!$hasUsable && $this->isUsable($backup)) {
+                    $hasUsable = true;
+                    continue;
+                }
+                if ($index > 0 && $backup->createdAt->lt($cutoff)) {
+                    $oldBackups[] = $backup;
+                }
+            }
+        }
+
+        usort($oldBackups, static fn(Backup $a, Backup $b): int => $a->createdAt <=> $b->createdAt);
+
+        return $oldBackups;
+    }
+
+    private function isUsable(Backup $backup): bool
+    {
+        try {
+            $this->backups->read($backup);
+            return true;
+        } catch (BackupException) {
+            return false;
+        }
+    }
+
+    /**
+     * @return int|null The exit code if nothing must be deleted
+     */
+    private function confirm(SymfonyStyle $io, InputInterface $input, string $question): ?int
+    {
+        if ($input->getOption('force')) {
+            return null;
+        }
+
+        if (!$input->isInteractive()) {
+            $io->error('Deletion requires confirmation. Use --force flag for non-interactive mode.');
+            return Command::FAILURE;
+        }
+
+        if (!$io->askQuestion(new ConfirmationQuestion(PlainText::format($question), false))) {
+            $io->info('Deletion cancelled.');
+            return Command::SUCCESS;
+        }
+
+        return null;
     }
 }

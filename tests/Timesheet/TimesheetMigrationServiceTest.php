@@ -67,6 +67,7 @@ class TimesheetMigrationServiceTest extends TestCase
         return [
             'denormalized activity' => [$base + ['activity' => $key + ['name' => 'Coding'], 'roleId' => 7], 7],
             'role object' => [$base + ['activity' => $key, 'role' => ['id' => '7', 'name' => 'Dev']], 7],
+            'role object and role id' => [$base + ['activity' => $key, 'role' => ['id' => 5], 'roleId' => 9], 9],
             'role without id' => [$base + ['activity' => $key, 'role' => 'Dev'], null],
             'project id, no role' => [$base + ['activity' => $key, 'projectId' => 100], null],
         ];
