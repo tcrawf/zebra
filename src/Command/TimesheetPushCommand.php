@@ -75,6 +75,7 @@ class TimesheetPushCommand extends Command
     {
         $io = new SymfonyStyle($input, $output);
         $force = $input->getOption('force') === true;
+        $isInteractive = $input->isInteractive();
         $overwrite = $input->getOption('overwrite') === true;
 
         $identifier = $input->getArgument('uuid');
@@ -134,6 +135,12 @@ class TimesheetPushCommand extends Command
             $this->displayTimesheetSummary($io, $timesheets, $states, $errors);
             $confirmationMode = $this->promptForConfirmationMode($io);
 
+            // Symfony takes the default answer if the input ends, that is no consent to change entries in Zebra
+            if (!$input->isInteractive()) {
+                $io->error('Nothing was pushed, because the question got no answer. Use --force to skip questions.');
+                return Command::FAILURE;
+            }
+
             if ($confirmationMode === 'abort') {
                 $io->info('Push cancelled.');
                 return Command::SUCCESS;
@@ -160,13 +167,17 @@ class TimesheetPushCommand extends Command
                         continue;
                     }
                 } elseif (!$isConfirmed) {
-                    if (!$input->isInteractive()) {
+                    if (!$isInteractive) {
                         $io->error(
                             'Pushing a timesheet requires confirmation. Use --force flag for non-interactive mode.'
                         );
                         return Command::FAILURE;
                     }
                     if (!$io->confirm($this->buildQuestion($timesheet, $isConflict), false)) {
+                        // The input ended, so that nobody declined
+                        if (!$input->isInteractive()) {
+                            throw new \RuntimeException('The question got no answer. Use --force to skip questions.');
+                        }
                         $counts['skipped']++;
                         continue;
                     }

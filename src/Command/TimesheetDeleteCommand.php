@@ -49,6 +49,7 @@ class TimesheetDeleteCommand extends Command
     {
         $io = new SymfonyStyle($input, $output);
         $force = $input->getOption('force') === true;
+        $isInteractive = $input->isInteractive();
 
         $timesheetIdentifier = $input->getArgument('timesheet');
         try {
@@ -72,7 +73,7 @@ class TimesheetDeleteCommand extends Command
 
         // Confirm local deletion
         if (!$force) {
-            if (!$input->isInteractive()) {
+            if (!$isInteractive) {
                 $io->error('Deletion requires confirmation. Use --force flag for non-interactive mode.');
                 return Command::FAILURE;
             }
@@ -81,6 +82,12 @@ class TimesheetDeleteCommand extends Command
                 'Are you sure you want to delete this timesheet locally?',
                 false
             );
+
+            // Symfony also switches interaction off when the input ends
+            if (!$confirmed && !$input->isInteractive()) {
+                $io->error('Nothing was deleted, because the question got no answer. Use --force to skip it.');
+                return Command::FAILURE;
+            }
 
             if (!$confirmed) {
                 $io->info('Deletion cancelled.');

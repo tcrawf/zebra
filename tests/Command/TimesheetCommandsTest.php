@@ -222,6 +222,22 @@ class TimesheetCommandsTest extends TimesheetSyncTestCase
         unlink($editor);
     }
 
+    public function testDeleteAndMergeFailIfTheInputEndsBeforeTheAnswer(): void
+    {
+        $this->storeTimesheet();
+        $this->storeTimesheet(['uuid' => 'abcdef02']);
+        $autocompletion = $this->createStub(TimesheetAutocompletion::class);
+
+        $delete = new TimesheetDeleteCommand($this->timesheets, $this->zebraTimesheets, $autocompletion);
+        $this->execute($delete, ['timesheet' => self::UUID], []);
+        $this->assertSame(Command::FAILURE, $this->status);
+
+        $merge = new TimesheetMergeCommand($this->timesheets, $autocompletion);
+        $this->execute($merge, ['timesheets' => [self::UUID, 'abcdef02']], []);
+        $this->assertSame(Command::FAILURE, $this->status);
+        $this->assertCount(2, $this->timesheets->all());
+    }
+
     public function testEditorClearsClientDescriptionWithNull(): void
     {
         $this->storeTimesheet(['clientDescription' => 'For the client']);

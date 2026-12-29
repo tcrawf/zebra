@@ -47,6 +47,7 @@ class TimesheetMergeCommand extends Command
     {
         $io = new SymfonyStyle($input, $output);
         $force = $input->getOption('force') === true;
+        $isInteractive = $input->isInteractive();
 
         $uuidStrings = array_values(array_unique($input->getArgument('timesheets')));
 
@@ -195,7 +196,7 @@ class TimesheetMergeCommand extends Command
 
         // Confirm merge
         if (!$force) {
-            if (!$input->isInteractive()) {
+            if (!$isInteractive) {
                 $io->error('Merge requires confirmation. Use --force flag for non-interactive mode.');
                 return Command::FAILURE;
             }
@@ -204,6 +205,12 @@ class TimesheetMergeCommand extends Command
                 'Are you sure you want to merge these timesheets?',
                 false
             );
+
+            // Symfony also switches interaction off when the input ends
+            if (!$confirmed && !$input->isInteractive()) {
+                $io->error('Nothing was merged, because the question got no answer. Use --force to skip it.');
+                return Command::FAILURE;
+            }
 
             if (!$confirmed) {
                 $io->info('Merge cancelled.');

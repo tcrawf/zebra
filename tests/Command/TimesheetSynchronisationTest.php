@@ -528,6 +528,20 @@ class TimesheetSynchronisationTest extends TimesheetSyncTestCase
         $this->assertStringContainsString('abcdef01 was an individual action, but Zebra does not show', $output);
     }
 
+    public function testNothingIsPushedIfTheInputEndsBeforeTheAnswer(): void
+    {
+        $this->storeTimesheet();
+
+        $output = $this->push(['--date' => self::DAY], []);
+        $this->assertSame(Command::FAILURE, $this->status);
+        $this->assertStringContainsString('Nothing was pushed', $output);
+
+        $output = $this->push(['uuid' => self::UUID], []);
+        $this->assertSame(Command::FAILURE, $this->status);
+        $this->assertStringContainsString('The question got no answer', $output);
+        $this->assertSame([], $this->api->getWrites());
+    }
+
     public function testPushWhileTheEditorIsOpenDoesNotLeadToASecondEntry(): void
     {
         $this->storeTimesheet();
