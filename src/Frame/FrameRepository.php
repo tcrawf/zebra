@@ -284,7 +284,8 @@ class FrameRepository implements FrameRepositoryInterface
         if ($includeCurrent) {
             $currentData = $this->storageFactory->create(self::CURRENT_FRAME_FILENAME)->read();
             if ($currentData !== []) {
-                $framesData[$currentData['uuid'] ?? 'current frame'] ??= $currentData;
+                $currentUuid = $currentData['uuid'] ?? null;
+                $framesData[is_string($currentUuid) ? $currentUuid : 'current frame'] ??= $currentData;
             }
         }
 
@@ -448,10 +449,7 @@ class FrameRepository implements FrameRepositoryInterface
      */
     private function getRawIssueKeys(array $frameData): array
     {
-        if (isset($frameData['issues']) && is_array($frameData['issues'])) {
-            return array_values(array_filter($frameData['issues'], static fn($issueKey) => is_string($issueKey)));
-        }
-
+        // The stored "issues" can come from an older version that recognised other keys than the reports show
         $description = $frameData['desc'] ?? '';
         if (!is_string($description) || $description === '') {
             return [];

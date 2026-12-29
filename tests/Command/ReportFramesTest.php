@@ -162,6 +162,36 @@ class ReportFramesTest extends TestCase
         $this->assertSame([3600], array_column($this->getJson('aggregate', $yesterday), 'time'));
     }
 
+    #[DataProvider('provideCommands')]
+    public function testIssueFilterUsesTheIssueKeysThatAreShown(string $name): void
+    {
+        // Older versions cut off long numbers and stored names of standards as issue keys
+        $this->storeFrames(
+            $this->rawFrame('bbbbbbb1', '08:00', '09:00', 201, 'AB-1234567 long', ['issues' => ['AB-12345']]),
+            $this->rawFrame('bbbbbbb2', '09:00', '11:00', 201, 'UTF-8 import', ['issues' => ['UTF-8']])
+        );
+
+        $rows = static fn(array $lines): int => count($lines) - 1;
+        $this->assertGreaterThan(0, $rows($this->getLines($name, ['--issue-key' => ['AB-1234567']])));
+        $this->assertSame(0, $rows($this->getLines($name, ['--issue-key' => ['AB-12345']])));
+        $this->assertStringNotContainsString(
+            'AB-1234567',
+            $this->runCommand($name, ['--ignore-issue-key' => ['AB-1234567'], '--csv' => true])->getDisplay()
+        );
+        $this->assertGreaterThan(0, $rows($this->getLines($name, ['--ignore-issue-key' => ['AB-1234567', 'UTF-8']])));
+    }
+
+    #[DataProvider('provideCommands')]
+    public function testDamagedRunningFrameIsReportedOnStderr(string $name): void
+    {
+        $this->currentFrameStorage->write(['uuid' => ['cccccccc']] + $this->rawFrame('cccccccc', '10:30', null, 201));
+
+        $tester = $this->runCommand($name, ['--current' => true, '--csv' => true]);
+
+        $this->assertStringContainsString('AB-1', $tester->getDisplay());
+        $this->assertStringContainsString('1 frame(s) could not be read', $tester->getErrorOutput());
+    }
+
     /**
      * @param array<string, mixed> $filter
      */
