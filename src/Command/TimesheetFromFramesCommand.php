@@ -16,6 +16,7 @@ use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Frame\FrameDuration;
 use Tcrawf\Zebra\Frame\FrameInterface;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
+use Tcrawf\Zebra\IssueKey\IssueKeyExtractor;
 use Tcrawf\Zebra\Role\Role;
 use Tcrawf\Zebra\Role\RoleInterface;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
@@ -245,6 +246,19 @@ class TimesheetFromFramesCommand extends Command
         }
 
         return array_values($changedTimesheets);
+    }
+
+    /**
+     * Check whether a timesheet names issues, but none of those of a frame. A description without any issue key was
+     * written by hand and tells nothing.
+     */
+    private static function hasOtherIssueKeys(TimesheetInterface $timesheet, FrameInterface $frame): bool
+    {
+        $issueKeys = IssueKeyExtractor::extract($timesheet->description);
+
+        return $issueKeys !== []
+            && $frame->issueKeys !== []
+            && array_intersect($issueKeys, $frame->issueKeys) === [];
     }
 
     /**
@@ -586,10 +600,11 @@ class TimesheetFromFramesCommand extends Command
             static fn(FrameInterface $frame): bool => $frame->roleId !== $timesheet->roleId
                 || $frame->isIndividual !== $timesheet->individualAction
                 || $frame->activityKey->toString() !== $timesheet->activityKey->toString()
+                || self::hasOtherIssueKeys($timesheet, $frame)
         );
         if ($otherFrames !== []) {
             $io->warning(PlainText::removeControlSequences(sprintf(
-                'Timesheet %s is booked on %s, %s, but these frames have another activity or role: %s. ' .
+                'Timesheet %s is booked on %s, %s, but these frames have another activity, role or issue: %s. ' .
                 'They are not billed again. Check the timesheet.',
                 $timesheet->uuid,
                 $timesheet->activity->name,

@@ -211,7 +211,7 @@ class FrameBillingTest extends TestCase
         $output = $this->createTimesheets();
 
         $this->assertSame(3.0, $this->getOnlyTimesheet()->time);
-        $this->assertStringContainsString("have another activity or role: {$second->uuid}", $output);
+        $this->assertStringContainsString("have another activity, role or issue: {$second->uuid}", $output);
     }
 
     public function testFrameOfTimesheetOnAnotherDayIsNotBilledAgain(): void
@@ -277,7 +277,21 @@ class FrameBillingTest extends TestCase
         $output = $this->createTimesheets();
 
         $this->assertSame(1, $this->getOnlyTimesheet()->roleId);
-        $this->assertStringContainsString("have another activity or role: {$frame->uuid}", $output);
+        $this->assertStringContainsString("have another activity, role or issue: {$frame->uuid}", $output);
+    }
+
+    public function testHoursAddedToTheTimesheetOfAnotherIssueAreReported(): void
+    {
+        $frame = $this->addFrame('09:00', '10:00', 'AB-1 text');
+        $this->createTimesheets();
+        $this->frames->update($this->createFrame('09:00', '10:00', 'AB-2 text', $frame->uuid));
+        $added = $this->addFrame('13:00', '15:00', 'AB-2 more');
+        $output = $this->createTimesheets();
+
+        $this->assertStringContainsString(
+            "have another activity, role or issue: {$frame->uuid}, {$added->uuid}",
+            $output
+        );
     }
 
     public function testFrameOverMidnightIsSplitBetweenTheDays(): void
