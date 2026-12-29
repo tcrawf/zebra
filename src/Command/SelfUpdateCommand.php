@@ -17,7 +17,7 @@ class SelfUpdateCommand extends Command
 
     /**
      * @param SelfUpdaterInterface $selfUpdater
-     * @param string|null $pharPath Path of the PHAR to update, defaults to the running one ('' if there is none)
+     * @param string|null $pharPath Installed file to update, defaults to the running one ('' if there is none)
      */
     public function __construct(
         private readonly SelfUpdaterInterface $selfUpdater,
@@ -31,7 +31,7 @@ class SelfUpdateCommand extends Command
     {
         $this
             ->setName('self-update')
-            ->setDescription('Update the installed zebra PHAR to the latest release')
+            ->setDescription('Update the installed zebra to the latest release')
             ->addOption('check', null, InputOption::VALUE_NONE, 'Only check whether a newer version is available');
     }
 
@@ -41,7 +41,7 @@ class SelfUpdateCommand extends Command
         $checkOnly = (bool) $input->getOption('check');
 
         if (!$checkOnly && $this->pharPath === '') {
-            $output->writeln('<error>Only an installed zebra PHAR can update itself.</error>');
+            $output->writeln('<error>Only an installed zebra can update itself.</error>');
             $output->writeln('Update the source instead, then run: ./bin/zebra install');
             return Command::FAILURE;
         }
@@ -74,7 +74,7 @@ class SelfUpdateCommand extends Command
             return Command::FAILURE;
         }
 
-        // The running PHAR has been replaced: use only classes that are already loaded from here on
+        // The running file has been replaced: use only classes that are already loaded from here on
         $output->writeln(sprintf('<info>Updated zebra to %s.</info>', $version));
 
         return Command::SUCCESS;

@@ -1,0 +1,148 @@
+name: Standalone executables
+
+# Combines the PHAR with a PHP runtime, so that zebra runs without an installed PHP.
+# The calling workflow must have uploaded the PHAR as artifact "phar" (file zebra.phar).
+on:
+  workflow_call:
+    inputs:
+      use-cache:
+        description: Reuse the PHP runtime of an earlier run. Releases build it themselves.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # PHP security fixes reach the users only with a new version here and a new zebra release
+  PHP_VERSION: '8.4.29'
+  # https://github.com/crazywhalecc/static-php-cli, the checksums are in the matrix below
+  SPC_VERSION: '3.0.1'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The asset names must match Tcrawf\Zebra\Update\Distribution
+        include:
+          - asset: zebra-linux-x86_64
+            runner: ubuntu-24.04
+            spc: spc-linux-x86_64.tar.gz
+            spc-sha256: 5997fa626bd625b48e677fce87e5be64183b53f3ac8cb3445c8fa187a47dbdc0
+            extensions: ctype,curl,filter,iconv,mbstring,openssl,phar,posix,tokenizer,zlib
+          - asset: zebra-macos-aarch64
+            runner: macos-15
+            spc: spc-macos-aarch64.tar.gz
+            spc-sha256: a69cdcfa0386dcc95e1899a9dcc35af5cb50ee520fc522f36886214efbdf4a47
+            extensions: ctype,curl,filter,iconv,mbstring,openssl,phar,posix,tokenizer,zlib
+          - asset: zebra-windows-x86_64.exe
+            runner: windows-2022
+            spc: spc-windows-x64.exe
+            spc-sha256: e75f4db024fa102ca0dfcbcfb7bb82b99b04f124756e9ebf70e5507fb9a5cb6d
+            extensions: ctype,curl,filter,iconv,mbstring,openssl,phar,tokenizer,zlib
+
+    name: ${{ matrix.asset }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache PHP runtime
+        id: runtime
+        if: inputs.use-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime
+          key: php-runtime-${{ matrix.asset }}-${{ env.PHP_VERSION }}-${{ env.SPC_VERSION }}-${{ matrix.extensions }}
+
+      - name: Build PHP runtime
+        if: steps.runtime.outputs.cache-hit != 'true'
+        env:
+          # Only raises the rate limit for downloads from GitHub
+          GITHUB_TOKEN: ${{ github.token }}
+          SPC_FILE: ${{ matrix.spc }}
+          SPC_SHA256: ${{ matrix.spc-sha256 }}
+          EXTENSIONS: ${{ matrix.extensions }}
+        run: |
+          mkdir spc-build runtime
+          cd spc-build
+          curl -fsSL --retry 3 -o "$SPC_FILE" \
+            "https://github.com/crazywhalecc/static-php-cli/releases/download/$SPC_VERSION/$SPC_FILE"
+          if command -v sha256sum > /dev/null; then
+            echo "$SPC_SHA256 *$SPC_FILE" | sha256sum -c -
+          else
+            echo "$SPC_SHA256 *$SPC_FILE" | shasum -a 256 -c -
+          fi
+          case "$SPC_FILE" in
+            *.tar.gz) tar -xzf "$SPC_FILE" ;;
+            *) mv "$SPC_FILE" spc.exe ;;
+          esac
+          ./spc doctor --auto-fix
+          ./spc build:php "$EXTENSIONS" --build-micro \
+            --dl-with-php="$PHP_VERSION" --dl-prefer-binary --dl-parallel=4 --dl-retry=3
+          cp buildroot/bin/micro.sfx ../runtime/
+          # The licenses of the libraries in the runtime must be published with it
+          for file in buildroot/license/*.txt; do
+            printf '==== %s ====\n\n' "$(basename "$file" .txt)"
+            cat "$file"
+            printf '\n\n'
+          done > ../runtime/licenses.txt
+
+      - name: Download PHAR
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: phar
+
+      - name: Combine PHP runtime and PHAR
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          mkdir dist
+          cat runtime/micro.sfx zebra.phar > "dist/$ASSET"
+          chmod +x "dist/$ASSET"
+          cp runtime/licenses.txt "dist/$ASSET.licenses.txt"
+          ls -l dist
+
+      - name: Smoke test
+        env:
+          ASSET: ${{ matrix.asset }}
+          TZ: Europe/Zurich
+          # Avoids the warning about a missing setting, no request is sent to it
+          ZEBRA_BASE_URI: https://localhost
+        run: |
+          zebra="$PWD/dist/$ASSET"
+          export HOME="$(mktemp -d)"
+          version=$(sed -n "s/.*VERSION = '\(.*\)';.*/\1/p" src/Version.php)
+          "$zebra" list --version | tr -d '\r' | grep -Fx "zebra $version"
+          "$zebra" status
+          "$zebra" config user.id 1
+          "$zebra" backup
+          # Needs HTTPS, so it also checks that the certificates of the system are found
+          "$zebra" self-update --check
+
+      - name: Test self-update
+        env:
+          ASSET: ${{ matrix.asset }}
+          TZ: Europe/Zurich
+        run: |
+          mkdir update-test
+          cat runtime/micro.sfx tests/standalone/self-update.php > "update-test/$ASSET"
+          chmod +x "update-test/$ASSET"
+          "update-test/$ASSET" zebra.phar "dist/$ASSET"
+          cmp "update-test/$ASSET" "dist/$ASSET"
+          "update-test/$ASSET" list --version
+
+      - name: Upload executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standalone-${{ matrix.asset }}
+          path: dist/
+          if-no-files-found: error

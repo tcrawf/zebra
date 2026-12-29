@@ -69,3 +69,19 @@ jobs:
           php build/zebra status
           php build/zebra config user.id 1
           php build/zebra backup
+
+      - name: Rename PHAR
+        run: cp build/zebra zebra.phar
+
+      - name: Upload PHAR
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phar
+          path: zebra.phar
+          if-no-files-found: error
+
+  standalone:
+    needs: test
+    uses: ./.github/workflows/standalone.yml
+    with:
+      use-cache: true

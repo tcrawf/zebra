@@ -14,12 +14,12 @@ interface SelfUpdaterInterface
     public function getLatestRelease(): Release;
 
     /**
-     * Download the PHAR of a release, verify it and replace the given PHAR with it.
-     * The existing PHAR stays untouched if any step fails.
+     * Download the matching file of a release, verify it and replace the installed file with it.
+     * The installed file stays untouched if any step fails.
      *
      * @param Release $release
-     * @param string $pharPath Path of the PHAR to replace
+     * @param string $installedPath Path of the PHAR or standalone executable to replace
      * @throws \RuntimeException If the update fails
      */
-    public function update(Release $release, string $pharPath): void;
+    public function update(Release $release, string $installedPath): void;
 }
