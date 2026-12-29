@@ -16,6 +16,7 @@ use Tcrawf\Zebra\Activity\ActivityRepository;
 use Tcrawf\Zebra\Activity\LocalActivityRepository;
 use Tcrawf\Zebra\Activity\ZebraActivityRepository;
 use Tcrawf\Zebra\Cache\CacheFileStorageFactory;
+use Tcrawf\Zebra\Client\ConnectionCheck;
 use Tcrawf\Zebra\Client\HttpClientFactory;
 use Tcrawf\Zebra\Command\Autocompletion\ActivityAutocompletion;
 use Tcrawf\Zebra\Command\Autocompletion\ActivityOrProjectAutocompletion;
@@ -30,6 +31,7 @@ use Tcrawf\Zebra\Config\ConfigFileStorageInterface;
 use Tcrawf\Zebra\Frame\FrameFileStorageFactory;
 use Tcrawf\Zebra\Frame\FrameMigrationService;
 use Tcrawf\Zebra\Frame\FrameRepository;
+use Tcrawf\Zebra\Process\ZebraLauncher;
 use Tcrawf\Zebra\Project\LocalProjectRepository;
 use Tcrawf\Zebra\Project\ProjectApiService;
 use Tcrawf\Zebra\Project\ProjectRepository;
@@ -275,7 +277,9 @@ class Application extends SymfonyApplication
                 $this->projectAutocompletion
             )
         );
-        $this->addCommand(new InstallCommand());
+        $launcher = new ZebraLauncher();
+        $this->addCommand(new InstallCommand($launcher));
+        $this->addCommand(new SetupCommand(new ConnectionCheck(), $launcher, $this->configStorage));
         $this->addCommand(new SelfUpdateCommand(new SelfUpdater()));
         $this->addCommand(new UserCommand($this->userRepository, $this->configStorage));
         $this->addCommand(new RolesCommand($this->userRepository));
@@ -424,6 +428,7 @@ class Application extends SymfonyApplication
                 'list',
                 'help',
                 'install',
+                'setup',
                 'self-update',
                 'completion',
                 '_complete',

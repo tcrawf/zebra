@@ -88,7 +88,7 @@ jobs:
             *) mv "$SPC_FILE" spc.exe ;;
           esac
           ./spc doctor --auto-fix
-          # Without --dl-parallel: on Windows, spc 3.0.1 then loses answers of the GitHub API
+          # Do not add --dl-parallel: with it, spc 3.0.1 loses answers of the GitHub API on Windows
           ./spc build:php "$EXTENSIONS" --build-micro \
             --dl-with-php="$PHP_VERSION" --dl-prefer-binary --dl-retry=3
           cp buildroot/bin/micro.sfx ../runtime/
@@ -135,6 +135,38 @@ jobs:
           "$zebra" backup
           # Needs HTTPS, so it also checks that the certificates of the system are found
           "$zebra" self-update --check
+
+      - name: Test install
+        env:
+          ASSET: ${{ matrix.asset }}
+          TZ: Europe/Zurich
+        run: |
+          export HOME="$(mktemp -d)"
+          "dist/$ASSET" install --no-interaction
+          case "$ASSET" in
+            *.exe) installed="$HOME/bin/zebra.exe" ;;
+            *) installed="$HOME/.local/bin/zebra" ;;
+          esac
+          cmp "$installed" "dist/$ASSET"
+          # Replace the installed version, then let the installed file run the installation again
+          "dist/$ASSET" install --no-interaction
+          "$installed" install --no-interaction
+          cmp "$installed" "dist/$ASSET"
+          "$installed" list --version
+
+      # Windows ignores the case, but the PHP runtime needs the exact path: see scripts/phar-stub.php
+      - name: Test other spelling of the path
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          ASSET: ${{ matrix.asset }}
+          TZ: Europe/Zurich
+        run: |
+          for %%I in ("dist\%ASSET%") do set "ZEBRA=%%~fI"
+          set "ZEBRA=%ZEBRA:zebra-windows=ZEBRA-Windows%"
+          "%ZEBRA%" list --version || exit /b 1
+          "%ZEBRA%" no-such-command && exit /b 1
+          exit /b 0
 
       - name: Test self-update
         env:
