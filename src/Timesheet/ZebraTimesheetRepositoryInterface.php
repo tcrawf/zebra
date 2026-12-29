@@ -4,12 +4,25 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Timesheet;
 
+use Carbon\CarbonInterface;
+
 /**
  * Interface for Zebra timesheet repository.
  * Defines the contract for retrieving and writing timesheets to Zebra API.
  */
 interface ZebraTimesheetRepositoryInterface extends TimesheetRepositoryReadInterface
 {
+    /**
+     * Get timesheets within a date range, together with the entries that cannot be used.
+     *
+     * @param CarbonInterface|int|string $from The start date (inclusive)
+     * @param CarbonInterface|int|string|null $to The end date (inclusive, optional)
+     */
+    public function fetchByDateRange(
+        CarbonInterface|int|string $from,
+        CarbonInterface|int|string|null $to = null
+    ): ZebraTimesheetList;
+
     /**
      * Create a new timesheet in Zebra via API.
      * POSTs the timesheet to Zebra and returns the updated timesheet with zebraId.
@@ -29,7 +42,8 @@ interface ZebraTimesheetRepositoryInterface extends TimesheetRepositoryReadInter
      * @param callable $confirmationCallback Callback to confirm the update.
      *                                       Must return true to proceed, false to cancel.
      *                                       Receives the timesheet as parameter.
-     * @return TimesheetInterface|null The updated timesheet with remote data, or null if cancelled
+     * @return TimesheetInterface|null The entry as Zebra stored it, or null if cancelled
+     * @throws \Tcrawf\Zebra\Exception\TrackException If it was updated but could not be loaded afterwards
      */
     public function update(TimesheetInterface $timesheet, callable $confirmationCallback): ?TimesheetInterface;
 
@@ -43,14 +57,4 @@ interface ZebraTimesheetRepositoryInterface extends TimesheetRepositoryReadInter
      * @return bool True if deleted, false if cancelled
      */
     public function delete(int $zebraId, callable $confirmationCallback): bool;
-
-    /**
-     * Fetch raw API data for a timesheet by Zebra ID.
-     * Returns the full API response structure without conversion to TimesheetInterface.
-     *
-     * @param int $zebraId The Zebra timesheet ID
-     * @return array<string, mixed> Raw API response data
-     * @throws \Tcrawf\Zebra\Exception\TrackException
-     */
-    public function fetchRawApiData(int $zebraId): array;
 }

@@ -4,12 +4,9 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Timesheet;
 
-use Carbon\CarbonInterface;
-use Tcrawf\Zebra\Uuid\Uuid;
-
 /**
  * Service for syncing timesheets bi-directionally between local storage and Zebra API.
- * Uses lu_date (last updated date) to determine which record is more recent.
+ * TimesheetSyncState tells which side has to be updated.
  */
 class TimesheetSyncService implements TimesheetSyncServiceInterface
 {
@@ -31,112 +28,81 @@ class TimesheetSyncService implements TimesheetSyncServiceInterface
      *                                            Should return true to proceed, false to cancel.
      *                                            Receives the timesheet as parameter.
      *                                            Only called for updates (when zebraId exists).
-     * @return TimesheetInterface|null The updated timesheet with zebraId and remote data,
-     *                                 or null if cancelled
+     * @return TimesheetPushResult|null Null if cancelled
      */
     public function pushLocalToZebra(
         TimesheetInterface $timesheet,
         ?callable $confirmationCallback = null
-    ): ?TimesheetInterface {
+    ): ?TimesheetPushResult {
         if ($timesheet->zebraId === null) {
             // Create new timesheet in Zebra (no confirmation needed for creates)
             $linkedZebraIds = array_values(array_filter(array_map(
                 static fn(TimesheetInterface $local): ?int => $local->zebraId,
                 $this->localRepository->all()
             )));
-            $updatedTimesheet = $this->zebraRepository->create($timesheet, $linkedZebraIds);
+            $remoteTimesheet = $this->zebraRepository->create($timesheet, $linkedZebraIds);
         } else {
             // Update existing timesheet in Zebra (requires confirmation)
             if ($confirmationCallback === null) {
                 // No confirmation callback provided - cancel update
                 return null;
             }
-            $updatedTimesheet = $this->zebraRepository->update($timesheet, $confirmationCallback);
-            if ($updatedTimesheet === null) {
+            $remoteTimesheet = $this->zebraRepository->update($timesheet, $confirmationCallback);
+            if ($remoteTimesheet === null) {
                 return null; // User cancelled
             }
         }
 
-        // Update local record with remote data, preserving UUID, frameUuids, and doNotSync
-        $localUpdatedTimesheet = TimesheetFactory::create(
-            $updatedTimesheet->activity,
-            $updatedTimesheet->description,
-            $updatedTimesheet->clientDescription,
-            $updatedTimesheet->time,
-            $updatedTimesheet->date,
-            $updatedTimesheet->role,
-            $updatedTimesheet->individualAction,
-            $timesheet->frameUuids, // Preserve frame UUIDs
-            $updatedTimesheet->zebraId,
-            $updatedTimesheet->updatedAt,
-            Uuid::fromHex($timesheet->uuid), // Preserve UUID
-            $timesheet->doNotSync // Preserve doNotSync flag
-        );
+        // The flag cannot be sent to Zebra, so a difference is reported on its own and not sent again
+        $differences = TimesheetComparison::getDifferences($timesheet, $remoteTimesheet);
+        $isIndividualFlagLost = $timesheet->individualAction
+            && isset($differences[TimesheetComparison::INDIVIDUAL]);
+        unset($differences[TimesheetComparison::INDIVIDUAL]);
 
-        // Save updated timesheet to local storage
+        $linkedTimesheet = TimesheetFactory::linkToZebra($timesheet, $remoteTimesheet, $differences !== []);
         if ($timesheet->zebraId === null) {
-            $this->localRepository->save($localUpdatedTimesheet);
+            $this->localRepository->save($linkedTimesheet);
         } else {
-            $this->localRepository->update($localUpdatedTimesheet);
+            $this->localRepository->update($linkedTimesheet);
         }
 
-        return $localUpdatedTimesheet;
+        return new TimesheetPushResult($linkedTimesheet, $differences, $isIndividualFlagLost);
     }
 
     /**
-     * Pull timesheets from Zebra for a date range.
+     * Store an entry of Zebra locally.
      *
-     * @param CarbonInterface $from The start date (inclusive)
-     * @param CarbonInterface|null $to The end date (inclusive, optional)
-     * @return array<TimesheetInterface> Array of timesheets pulled from Zebra
+     * @param TimesheetInterface $remote The entry as Zebra returned it
+     * @param TimesheetInterface|null $local The linked local timesheet, which is overwritten
+     * @return TimesheetInterface The stored timesheet
      */
-    public function pullFromZebra(CarbonInterface $from, CarbonInterface|null $to = null): array
+    public function pullFromZebra(TimesheetInterface $remote, ?TimesheetInterface $local): TimesheetInterface
     {
-        $toDate = $to ?? $from;
-        // Keep dates in Europe/Zurich timezone (API timezone) - don't convert to UTC
-        $fromDate = $from->setTimezone('Europe/Zurich')->startOfDay();
-        $toDateZurich = $toDate->setTimezone('Europe/Zurich')->startOfDay();
-
-        $remoteTimesheets = $this->zebraRepository->getByDateRange($fromDate, $toDateZurich);
-        $pulledTimesheets = [];
-
-        foreach ($remoteTimesheets as $remoteTimesheet) {
-            // Check if local version exists
-            $localTimesheet = $remoteTimesheet->zebraId !== null
-                ? $this->localRepository->getByZebraId($remoteTimesheet->zebraId)
-                : null;
-
-            if ($localTimesheet === null) {
-                // New timesheet - save to local
-                $this->localRepository->save($remoteTimesheet);
-                $pulledTimesheets[] = $remoteTimesheet;
-            } else {
-                // Update existing local timesheet if remote is newer
-                $localUpdatedAt = $localTimesheet->updatedAt->timestamp;
-                $remoteUpdatedAt = $remoteTimesheet->updatedAt->timestamp;
-
-                if ($remoteUpdatedAt > $localUpdatedAt) {
-                    // Preserve UUID, frameUuids, and doNotSync
-                    $updatedTimesheet = TimesheetFactory::create(
-                        $remoteTimesheet->activity,
-                        $remoteTimesheet->description,
-                        $remoteTimesheet->clientDescription,
-                        $remoteTimesheet->time,
-                        $remoteTimesheet->date,
-                        $remoteTimesheet->role,
-                        $remoteTimesheet->individualAction,
-                        $localTimesheet->frameUuids,
-                        $remoteTimesheet->zebraId,
-                        $remoteTimesheet->updatedAt,
-                        Uuid::fromHex($localTimesheet->uuid),
-                        $localTimesheet->doNotSync // Preserve doNotSync flag
-                    );
-                    $this->localRepository->update($updatedTimesheet);
-                    $pulledTimesheets[] = $updatedTimesheet;
-                }
-            }
+        $timesheet = TimesheetFactory::fromZebra($remote, $local);
+        if ($local === null) {
+            $this->localRepository->save($timesheet);
+        } else {
+            $this->localRepository->update($timesheet);
         }
 
-        return $pulledTimesheets;
+        return $timesheet;
+    }
+
+    /**
+     * Remember the current time of the entry in Zebra if both sides have the same contents.
+     *
+     * @param TimesheetInterface $local
+     * @param TimesheetInterface $remote The entry as Zebra returned it
+     */
+    public function confirmUpToDate(TimesheetInterface $local, TimesheetInterface $remote): void
+    {
+        $remoteTime = $remote->zebraUpdatedAt?->getTimestamp();
+        $isRemembered = $local->zebraUpdatedAt?->getTimestamp() === $remoteTime
+            && $local->getUpdatedAtTimestamp() === $remoteTime;
+        if ($remoteTime === null || $isRemembered || TimesheetComparison::getDifferences($local, $remote) !== []) {
+            return;
+        }
+
+        $this->localRepository->update(TimesheetFactory::linkToZebra($local, $remote));
     }
 }

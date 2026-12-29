@@ -36,7 +36,8 @@ class TimesheetFactory
         int|null $zebraId = null,
         CarbonInterface|int|string|null $updatedAt = null,
         UuidInterface|null $uuid = null,
-        bool $doNotSync = false
+        bool $doNotSync = false,
+        CarbonInterface|int|null $zebraUpdatedAt = null
     ): Timesheet {
         // Generate UUID if not provided
         $timesheetUuid = $uuid ?? Uuid::random();
@@ -53,8 +54,146 @@ class TimesheetFactory
             $frameUuids,
             $zebraId,
             $updatedAt,
-            $doNotSync
+            $doNotSync,
+            zebraUpdatedAt: $zebraUpdatedAt
         );
+    }
+
+    /**
+     * Create the changed version of a local timesheet. It counts as changed locally until it is pushed or pulled.
+     */
+    public static function change(
+        TimesheetInterface $timesheet,
+        ActivityInterface $activity,
+        string $description,
+        string|null $clientDescription,
+        float $time,
+        CarbonInterface $date,
+        RoleInterface|null $role,
+        bool $individualAction,
+        array $frameUuids,
+        bool $doNotSync
+    ): Timesheet {
+        // Older versions stored the time of the last synchronisation only in updatedAt
+        $lastSync = $timesheet->zebraUpdatedAt ?? ($timesheet->zebraId !== null ? $timesheet->updatedAt : null);
+
+        return self::create(
+            $activity,
+            $description,
+            $clientDescription,
+            $time,
+            $date,
+            $role,
+            $individualAction,
+            $frameUuids,
+            $timesheet->zebraId,
+            self::getTimeOfChange($lastSync),
+            Uuid::fromHex($timesheet->uuid),
+            $doNotSync,
+            $lastSync
+        );
+    }
+
+    /**
+     * Create the version of a timesheet that refers to other frames. This is not a change that has to be pushed.
+     *
+     * @param TimesheetInterface $timesheet
+     * @param array<string> $frameUuids
+     */
+    public static function withFrames(TimesheetInterface $timesheet, array $frameUuids): Timesheet
+    {
+        return self::create(
+            $timesheet->activity,
+            $timesheet->description,
+            $timesheet->clientDescription,
+            $timesheet->time,
+            $timesheet->date,
+            $timesheet->role,
+            $timesheet->individualAction,
+            $frameUuids,
+            $timesheet->zebraId,
+            $timesheet->updatedAt,
+            Uuid::fromHex($timesheet->uuid),
+            $timesheet->doNotSync,
+            $timesheet->zebraUpdatedAt
+        );
+    }
+
+    /**
+     * Create the local version of an entry in Zebra.
+     *
+     * @param TimesheetInterface $remote The entry as Zebra returned it
+     * @param TimesheetInterface|null $local The local timesheet that is linked to the entry. It keeps what Zebra does
+     *                                       not know: UUID, frames, sync setting, and fields missing in the response.
+     */
+    public static function fromZebra(TimesheetInterface $remote, ?TimesheetInterface $local = null): Timesheet
+    {
+        $isLocalUsed = static fn(string $field): bool =>
+            $local !== null && in_array($field, $remote->missingFields, true);
+        // A local flag must not contradict the role in Zebra, and a local role not the flag in Zebra
+        $individualAction = $isLocalUsed('individualAction')
+            ? $local->individualAction && $remote->role === null
+            : $remote->individualAction;
+        $localRole = $individualAction ? null : $local?->role;
+
+        return self::create(
+            $remote->activity,
+            $remote->description,
+            $isLocalUsed('clientDescription') ? $local->clientDescription : $remote->clientDescription,
+            $remote->time,
+            $remote->date,
+            $isLocalUsed('role') ? $localRole : $remote->role,
+            $individualAction,
+            $local->frameUuids ?? [],
+            $remote->zebraId,
+            $remote->updatedAt,
+            Uuid::fromHex($local->uuid ?? $remote->uuid),
+            $local->doNotSync ?? false,
+            $remote->zebraUpdatedAt
+        );
+    }
+
+    /**
+     * Create the version of a local timesheet that is linked to an entry in Zebra after a push.
+     *
+     * @param TimesheetInterface $timesheet
+     * @param TimesheetInterface $remote The entry as Zebra returned it
+     * @param bool $isChanged Whether the local timesheet still has changes that Zebra did not accept
+     */
+    public static function linkToZebra(
+        TimesheetInterface $timesheet,
+        TimesheetInterface $remote,
+        bool $isChanged = false
+    ): Timesheet {
+        return self::create(
+            $timesheet->activity,
+            $timesheet->description,
+            $timesheet->clientDescription,
+            $timesheet->time,
+            $timesheet->date,
+            $timesheet->role,
+            $timesheet->individualAction,
+            $timesheet->frameUuids,
+            $remote->zebraId,
+            $isChanged
+                ? self::getTimeOfChange($remote->zebraUpdatedAt)
+                : $remote->zebraUpdatedAt ?? $timesheet->updatedAt,
+            Uuid::fromHex($timesheet->uuid),
+            $timesheet->doNotSync,
+            $remote->zebraUpdatedAt
+        );
+    }
+
+    /**
+     * Get the current time, but always later than the last synchronisation, even if the local clock is slow.
+     */
+    private static function getTimeOfChange(?CarbonInterface $lastSync): CarbonInterface
+    {
+        $now = Carbon::now()->utc();
+
+        return $lastSync !== null && $lastSync->gte($now->copy()->startOfSecond())
+            ? $lastSync->copy()->addSecond()
+            : $now;
     }
 
     public static function fromArray(
@@ -174,7 +313,8 @@ class TimesheetFactory
             $data['updatedAt'] ?? null,
             $doNotSync,
             $userRepository,
-            $activityRepository
+            $activityRepository,
+            isset($data['zebraUpdatedAt']) ? (int) $data['zebraUpdatedAt'] : null
         );
     }
 
@@ -188,6 +328,7 @@ class TimesheetFactory
      * @param UuidInterface|null $uuid Optional UUID (generated if not provided)
      * @return Timesheet
      * @throws TrackException If required data is missing or lookups fail
+     * @throws \InvalidArgumentException If a value is not possible, e.g. a time that is not a multiple of 0.25
      */
     public static function fromApiResponse(
         array $apiData,
@@ -233,7 +374,7 @@ class TimesheetFactory
 
         // Look up Role by role_id if present
         $role = null;
-        if (isset($apiData['role_id'])) {
+        if (!empty($apiData['role_id'])) {
             $roleId = is_string($apiData['role_id']) ? (int) $apiData['role_id'] : $apiData['role_id'];
             if (is_int($roleId)) {
                 $userRoles = $userRepo->getCurrentUserRoles();
@@ -245,28 +386,20 @@ class TimesheetFactory
                 }
                 // If role not found in user roles, create a minimal Role object
                 if ($role === null) {
-                    $role = new Role($roleId);
+                    $role = new Role($roleId, null, "Role {$roleId}");
                 }
             }
         }
 
         // Parse lu_date (last updated date) - format: "YYYY-MM-DD HH:MM:SS" in Europe/Zurich timezone
-        // Convert to UTC timestamp for storage
+        // or 'modified', which the API uses in some responses. It stays unknown if neither can be read.
         $updatedAt = null;
-        if (isset($apiData['lu_date']) && is_string($apiData['lu_date'])) {
+        $updatedAtText = $apiData['lu_date'] ?? $apiData['modified'] ?? null;
+        if (is_string($updatedAtText) && $updatedAtText !== '') {
             try {
-                // API returns lu_date in Europe/Zurich timezone
-                $updatedAt = Carbon::parse($apiData['lu_date'], 'Europe/Zurich')->utc()->timestamp;
-            } catch (\Exception $e) {
-                // If parsing fails, use current time as timestamp
-                $updatedAt = Carbon::now()->utc()->timestamp;
-            }
-        } elseif (isset($apiData['modified']) && is_string($apiData['modified'])) {
-            // Also check 'modified' field (API uses this in some responses)
-            try {
-                $updatedAt = Carbon::parse($apiData['modified'], 'Europe/Zurich')->utc()->timestamp;
-            } catch (\Exception $e) {
-                $updatedAt = Carbon::now()->utc()->timestamp;
+                $updatedAt = Carbon::parse($updatedAtText, 'Europe/Zurich')->utc()->timestamp;
+            } catch (\Exception) {
+                $updatedAt = null;
             }
         }
 
@@ -275,11 +408,21 @@ class TimesheetFactory
 
         // Get other fields
         $description = $apiData['description'];
-        $clientDescription = isset($apiData['client_description'])
+        $clientDescription = isset($apiData['client_description']) && $apiData['client_description'] !== ''
             ? (string) $apiData['client_description']
             : null;
         $time = (float) $apiData['time'];
-        $individualAction = isset($apiData['individual_action']) && $apiData['individual_action'] === true;
+        $individualAction = in_array($apiData['individual_action'] ?? false, [true, 1, '1'], true);
+        $missingFields = array_keys(array_filter(
+            [
+                'clientDescription' => 'client_description',
+                'role' => 'role_id',
+                'individualAction' => 'individual_action',
+            ],
+            static fn(string $key): bool => !array_key_exists($key, $apiData)
+        ));
+        // The local timesheet may know what is missing, so the role is only checked when the entry is stored
+        $isRoleMissing = $activity->roleRequired && $role === null && !$individualAction;
         $zebraId = isset($apiData['id']) && is_int($apiData['id']) ? $apiData['id'] : null;
 
         // Frame UUIDs are not in API response, use empty array
@@ -287,7 +430,7 @@ class TimesheetFactory
 
         return new Timesheet(
             $timesheetUuid,
-            $activity,
+            $isRoleMissing ? $activityEntityKey : $activity,
             $description,
             $clientDescription,
             $time,
@@ -297,7 +440,10 @@ class TimesheetFactory
             $frameUuids,
             $zebraId,
             $updatedAt,
-            false // doNotSync defaults to false for API responses
+            false, // doNotSync defaults to false for API responses
+            activityRepository: $activityRepo,
+            zebraUpdatedAt: $updatedAt,
+            missingFields: $missingFields
         );
     }
 

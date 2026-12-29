@@ -198,7 +198,23 @@ zebra timesheet:push
 - **timesheet:push** - Push local timesheets to Zebra API
 - **timesheet:pull** - Pull timesheets from Zebra API
 - **timesheet:delete** - Delete a timesheet entry
-- **timesheet:merge** - Merge multiple timesheet entries
+- **timesheet:merge** - Merge multiple timesheet entries of the same day
+
+Hours are written as `1.5` or `1,5`, in steps of 0.25. `timesheet:edit`, `timesheet:delete`, `timesheet:push` and
+`timesheet:pull` accept a UUID, its first characters (at least four), or a position (`1` is the latest timesheet).
+
+`timesheet:from-frames` creates one timesheet for each combination of activity, issue keys and role.
+
+If a timesheet was changed both locally and in Zebra, `timesheet:push` and `timesheet:pull` report a conflict, keep both
+versions and exit with an error. Choose the version to use:
+
+```bash
+zebra timesheet:pull <uuid> --force              # replace the local version with the one of Zebra
+zebra timesheet:push <uuid> --force --overwrite  # replace the version in Zebra with the local one
+```
+
+`--force` alone skips the questions. `timesheet:push --force` does not overwrite changes that were made in Zebra, but
+`timesheet:pull --force` replaces local changes that were not pushed yet.
 
 #### Reporting
 

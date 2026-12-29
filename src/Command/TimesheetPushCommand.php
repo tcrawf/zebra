@@ -15,9 +15,12 @@ use Symfony\Component\Console\Question\ChoiceQuestion;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Autocompletion\TimesheetAutocompletion;
 use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
-use Tcrawf\Zebra\Timesheet\TimesheetInterface;
 use Tcrawf\Zebra\Timesheet\TimesheetDateHelper;
+use Tcrawf\Zebra\Timesheet\TimesheetInterface;
+use Tcrawf\Zebra\Timesheet\TimesheetPushResult;
+use Tcrawf\Zebra\Timesheet\TimesheetResolver;
 use Tcrawf\Zebra\Timesheet\TimesheetSyncServiceInterface;
+use Tcrawf\Zebra\Timesheet\TimesheetSyncState;
 use Tcrawf\Zebra\Timesheet\ZebraTimesheetRepositoryInterface;
 
 class TimesheetPushCommand extends Command
@@ -39,7 +42,7 @@ class TimesheetPushCommand extends Command
             ->addArgument(
                 'uuid',
                 InputArgument::OPTIONAL,
-                'UUID of a specific timesheet to push (optional, if not provided pushes all for date)'
+                'UUID, its first characters, or a position such as 1 (default: push all timesheets of the date)'
             )
             ->addOption(
                 'date',
@@ -58,7 +61,13 @@ class TimesheetPushCommand extends Command
                 'force',
                 'f',
                 InputOption::VALUE_NONE,
-                'Skip confirmation prompts'
+                'Skip confirmation prompts (entries that were changed in Zebra are not overwritten)'
+            )
+            ->addOption(
+                'overwrite',
+                null,
+                InputOption::VALUE_NONE,
+                'Also overwrite entries that were changed in Zebra since the last push or pull'
             );
     }
 
@@ -66,243 +75,315 @@ class TimesheetPushCommand extends Command
     {
         $io = new SymfonyStyle($input, $output);
         $force = $input->getOption('force') === true;
+        $overwrite = $input->getOption('overwrite') === true;
 
-        // Check if UUID is provided
-        $uuid = $input->getArgument('uuid');
-        if ($uuid !== null) {
-            // Push specific timesheet by UUID
-            $timesheet = $this->resolveTimesheet($uuid);
-            if ($timesheet === null) {
-                // Check if it was ambiguous (multiple matches)
-                if (preg_match('/^[0-9a-f]+$/i', $uuid)) {
-                    $allTimesheets = $this->localRepository->all();
-                    $matches = [];
-                    foreach ($allTimesheets as $t) {
-                        if (stripos($t->uuid, $uuid) === 0) {
-                            $matches[] = $t;
-                        }
-                    }
-                    if (count($matches) > 1) {
-                        $io->error(sprintf(
-                            "Ambiguous UUID '{$uuid}': matches %d timesheets. Please use a longer prefix.",
-                            count($matches)
-                        ));
-                        return Command::FAILURE;
-                    }
-                }
-                $io->error("Timesheet '{$uuid}' not found");
-                return Command::FAILURE;
-            }
-
-            $localTimesheets = [$timesheet];
-        } else {
-            // Parse date using centralized helper
-            try {
+        $identifier = $input->getArgument('uuid');
+        try {
+            if ($identifier !== null) {
+                $timesheet = (new TimesheetResolver($this->localRepository))->resolve($identifier);
+                $timesheets = [$timesheet];
+            } else {
                 $date = TimesheetDateHelper::parseDateInput($input);
-            } catch (\InvalidArgumentException $e) {
-                $io->error($e->getMessage());
-                return Command::FAILURE;
+                $timesheets = $this->localRepository->getByDateRange($date, $date);
             }
+        } catch (\InvalidArgumentException $e) {
+            $io->error(PlainText::removeControlSequences($e->getMessage()));
+            return Command::FAILURE;
+        }
 
-            // Get local timesheets for the date
-            $localTimesheets = $this->localRepository->getByDateRange($date, $date);
-
-            if (empty($localTimesheets)) {
-                $dateStr = TimesheetDateHelper::formatDateForStorage($date);
+        if ($identifier === null) {
+            $dateStr = TimesheetDateHelper::formatDateForStorage($date);
+            if ($timesheets === []) {
                 $io->info("No local timesheets found for {$dateStr}");
                 return Command::SUCCESS;
             }
 
-            // Filter out doNotSync timesheets for summary and processing
-            $syncableTimesheets = array_values(array_filter(
-                $localTimesheets,
-                static fn(TimesheetInterface $t): bool => !$t->doNotSync
+            $timesheets = array_values(array_filter(
+                $timesheets,
+                static fn(TimesheetInterface $timesheet): bool => !$timesheet->doNotSync
             ));
-
-            // If no syncable timesheets, show message and exit
-            if (empty($syncableTimesheets)) {
-                $dateStr = TimesheetDateHelper::formatDateForStorage($date);
+            if ($timesheets === []) {
                 $io->info("No syncable timesheets found for {$dateStr} (all are flagged as doNotSync)");
                 return Command::SUCCESS;
             }
 
-            // Show summary and prompt for confirmation mode (unless force flag is set)
-            if (!$force) {
-                if (!$input->isInteractive()) {
-                    $io->error(
-                        'Pushing multiple timesheets requires confirmation. ' .
-                        'Use --force flag for non-interactive mode.'
-                    );
-                    return Command::FAILURE;
-                }
-
-                $this->displayTimesheetSummary($io, $syncableTimesheets);
-                $confirmationMode = $this->promptForConfirmationMode($io);
-
-                if ($confirmationMode === 'abort') {
-                    $io->info('Push cancelled.');
-                    return Command::SUCCESS;
-                }
-
-                // If "confirm all", set force to true for this batch
-                if ($confirmationMode === 'confirm_all') {
-                    $force = true;
-                }
-                // If "confirm each", keep force as false to proceed with individual confirmations
+            if (!$force && !$input->isInteractive()) {
+                $io->error(
+                    'Pushing multiple timesheets requires confirmation. ' .
+                    'Use --force flag for non-interactive mode.'
+                );
+                return Command::FAILURE;
             }
-
-            // Use filtered list for processing
-            $localTimesheets = $syncableTimesheets;
+        } elseif ($timesheets[0]->doNotSync) {
+            $io->writeln(sprintf(
+                '<comment>Skipped timesheet %s: flagged as doNotSync</comment>',
+                $timesheets[0]->uuid
+            ));
+            $io->info('Skipped 1 timesheet(s)');
+            return Command::SUCCESS;
         }
 
-        $pushedCount = 0;
-        $skippedCount = 0;
-        $errorCount = 0;
+        [$states, $errors] = $this->loadStates($timesheets);
 
-        foreach ($localTimesheets as $localTimesheet) {
+        $isAnythingToDo = $errors !== [] || array_any(
+            $timesheets,
+            static fn(TimesheetInterface $timesheet): bool =>
+                ($states[$timesheet->uuid] ?? null) !== TimesheetSyncState::UpToDate
+        );
+        if ($identifier === null && !$force && $isAnythingToDo) {
+            $this->displayTimesheetSummary($io, $timesheets, $states, $errors);
+            $confirmationMode = $this->promptForConfirmationMode($io);
+
+            if ($confirmationMode === 'abort') {
+                $io->info('Push cancelled.');
+                return Command::SUCCESS;
+            }
+        }
+        $isConfirmed = $force || ($confirmationMode ?? null) === 'confirm_all';
+
+        $counts = ['pushed' => 0, 'upToDate' => 0, 'skipped' => 0, 'conflict' => 0, 'incomplete' => 0, 'failed' => 0];
+        foreach ($timesheets as $timesheet) {
             try {
-                // Skip timesheets flagged as doNotSync
-                if ($localTimesheet->doNotSync) {
-                    $skippedCount++;
-                    $io->writeln(sprintf(
-                        '<comment>Skipped timesheet %s: flagged as doNotSync</comment>',
-                        $localTimesheet->uuid
-                    ));
+                if (isset($errors[$timesheet->uuid])) {
+                    throw new \RuntimeException($errors[$timesheet->uuid]);
+                }
+                $state = $states[$timesheet->uuid] ?? null;
+                if ($state === TimesheetSyncState::UpToDate) {
+                    $counts['upToDate']++;
                     continue;
                 }
-                if ($localTimesheet->zebraId === null) {
-                    // New timesheet - confirm before creating
-                    if (!$force) {
-                        if (!$input->isInteractive()) {
-                            $io->error(
-                                'Creating new timesheets requires confirmation. ' .
-                                'Use --force flag for non-interactive mode.'
-                            );
-                            return Command::FAILURE;
-                        }
 
-                        $confirmed = $io->confirm(
-                            sprintf(
-                                'Create new timesheet in Zebra? Activity: %s, Time: %.2f hours, Date: %s',
-                                $localTimesheet->activity->name,
-                                $localTimesheet->time,
-                                $localTimesheet->date->format('Y-m-d')
-                            ),
-                            false
+                $isConflict = $state === TimesheetSyncState::RemoteChanged || $state === TimesheetSyncState::Conflict;
+                if ($isConflict && !$overwrite) {
+                    if (!$this->confirmConflict($io, $timesheet, $state, $input->isInteractive() && !$force)) {
+                        $counts['conflict']++;
+                        continue;
+                    }
+                } elseif (!$isConfirmed) {
+                    if (!$input->isInteractive()) {
+                        $io->error(
+                            'Pushing a timesheet requires confirmation. Use --force flag for non-interactive mode.'
                         );
-
-                        if (!$confirmed) {
-                            $skippedCount++;
-                            continue;
-                        }
+                        return Command::FAILURE;
                     }
-
-                    // Push new timesheet
-                    $result = $this->syncService->pushLocalToZebra($localTimesheet);
-                    if ($result !== null) {
-                        $pushedCount++;
-                        $io->writeln(sprintf(
-                            '<info>Created timesheet in Zebra (ID: %d)</info>',
-                            $result->zebraId ?? 0
-                        ));
-                    } else {
-                        $skippedCount++;
-                    }
-                } else {
-                    // Existing timesheet - check if remote is newer
-                    $remoteTimesheet = $this->zebraRepository->getByZebraId($localTimesheet->zebraId);
-                    $remoteIsNewer = false;
-
-                    if ($remoteTimesheet !== null) {
-                        $localUpdatedAt = $localTimesheet->updatedAt->timestamp;
-                        $remoteUpdatedAt = $remoteTimesheet->updatedAt->timestamp;
-
-                        if ($remoteUpdatedAt > $localUpdatedAt) {
-                            $remoteIsNewer = true;
-                            $io->warning(sprintf(
-                                'Remote timesheet (ID: %d) is newer than local version. ' .
-                                'Local updated: %s, Remote updated: %s',
-                                $localTimesheet->zebraId,
-                                $localTimesheet->updatedAt->format('Y-m-d H:i:s'),
-                                $remoteTimesheet->updatedAt->format('Y-m-d H:i:s')
-                            ));
-                        }
-                    }
-
-                    // Prompt for confirmation
-                    if (!$force) {
-                        if (!$input->isInteractive()) {
-                            $io->error(
-                                'Updating timesheets requires confirmation. ' .
-                                'Use --force flag for non-interactive mode.'
-                            );
-                            return Command::FAILURE;
-                        }
-
-                        $message = sprintf(
-                            'Update timesheet in Zebra? ID: %d, Activity: %s, Time: %.2f hours, Date: %s',
-                            $localTimesheet->zebraId,
-                            $localTimesheet->activity->name,
-                            $localTimesheet->time,
-                            $localTimesheet->date->format('Y-m-d')
-                        );
-
-                        if ($remoteIsNewer) {
-                            $message .= ' (WARNING: Remote version is newer!)';
-                        }
-
-                        $confirmed = $io->confirm($message, false);
-
-                        if (!$confirmed) {
-                            $skippedCount++;
-                            continue;
-                        }
-                    }
-
-                    // Push update
-                    $result = $this->syncService->pushLocalToZebra(
-                        $localTimesheet,
-                        function (TimesheetInterface $timesheet): bool {
-                            // This callback is called by the repository's update method
-                            // We've already confirmed above, so just return true
-                            return true;
-                        }
-                    );
-
-                    if ($result !== null) {
-                        $pushedCount++;
-                        $io->writeln(sprintf(
-                            '<info>Updated timesheet in Zebra (ID: %d)</info>',
-                            $result->zebraId ?? 0
-                        ));
-                    } else {
-                        $skippedCount++;
+                    if (!$io->confirm($this->buildQuestion($timesheet, $isConflict), false)) {
+                        $counts['skipped']++;
+                        continue;
                     }
                 }
+
+                // Updates are confirmed above
+                $result = $this->syncService->pushLocalToZebra(
+                    $timesheet,
+                    $timesheet->zebraId === null ? null : static fn(): bool => true
+                );
+                if ($result === null) {
+                    $counts['skipped']++;
+                    continue;
+                }
+                $this->displayResult($io, $result, $timesheet->zebraId === null);
+                $counts[$result->differences === [] ? 'pushed' : 'incomplete']++;
             } catch (\Exception $e) {
-                $errorCount++;
-                $io->error(sprintf(
+                $counts['failed']++;
+                $io->error(PlainText::removeControlSequences(sprintf(
                     'Failed to push timesheet %s: %s',
-                    $localTimesheet->uuid,
+                    $timesheet->uuid,
                     $e->getMessage()
-                ));
+                )));
             }
         }
 
-        // Summary
-        $io->writeln('');
-        if ($pushedCount > 0) {
-            $io->success(sprintf('Pushed %d timesheet(s)', $pushedCount));
-        }
-        if ($skippedCount > 0) {
-            $io->info(sprintf('Skipped %d timesheet(s)', $skippedCount));
-        }
-        if ($errorCount > 0) {
-            $io->error(sprintf('Failed to push %d timesheet(s)', $errorCount));
-            return Command::FAILURE;
+        return $this->displayTotals($io, $counts);
+    }
+
+    /**
+     * Find out which timesheets were changed locally or in Zebra since the last synchronisation.
+     *
+     * @param array<TimesheetInterface> $timesheets
+     * @return array{array<string, TimesheetSyncState>, array<string, string>} States of the timesheets that exist in
+     *     Zebra, and reasons why a state is unknown, both by UUID
+     */
+    private function loadStates(array $timesheets): array
+    {
+        $syncedTimesheets = array_values(array_filter(
+            $timesheets,
+            static fn(TimesheetInterface $timesheet): bool => $timesheet->zebraId !== null
+        ));
+
+        $remoteTimesheets = [];
+        $skipped = [];
+        $states = [];
+        $errors = [];
+
+        // One request for the day instead of one for each timesheet
+        if (count($syncedTimesheets) > 1) {
+            try {
+                $date = $syncedTimesheets[0]->date;
+                $list = $this->zebraRepository->fetchByDateRange($date, $date);
+            } catch (\Exception $e) {
+                foreach ($syncedTimesheets as $timesheet) {
+                    $errors[$timesheet->uuid] = $e->getMessage();
+                }
+                return [$states, $errors];
+            }
+            $skipped = $list->skipped;
+            foreach ($list->timesheets as $remoteTimesheet) {
+                $remoteTimesheets[$remoteTimesheet->zebraId] = $remoteTimesheet;
+            }
         }
 
-        return Command::SUCCESS;
+        foreach ($syncedTimesheets as $timesheet) {
+            $zebraId = $timesheet->zebraId;
+            try {
+                if (isset($skipped[$zebraId])) {
+                    throw new \RuntimeException("The entry with ID {$zebraId} cannot be read: {$skipped[$zebraId]}");
+                }
+                // An entry that is on another day in Zebra is not in the list
+                $remoteTimesheet = $remoteTimesheets[$zebraId] ?? $this->zebraRepository->getByZebraId($zebraId);
+                if ($remoteTimesheet === null) {
+                    throw new \RuntimeException(sprintf(
+                        'The entry with ID %d does not exist in Zebra anymore. ' .
+                        'To delete the local timesheet as well, run: zebra timesheet:pull %s --force',
+                        $zebraId,
+                        $timesheet->uuid
+                    ));
+                }
+
+                $states[$timesheet->uuid] = TimesheetSyncState::determine($timesheet, $remoteTimesheet);
+                if ($states[$timesheet->uuid] === TimesheetSyncState::UpToDate) {
+                    $this->syncService->confirmUpToDate($timesheet, $remoteTimesheet);
+                }
+            } catch (\Exception $e) {
+                $errors[$timesheet->uuid] = $e->getMessage();
+            }
+        }
+
+        return [$states, $errors];
+    }
+
+    /**
+     * Report an entry that was changed in Zebra, and ask whether to overwrite it.
+     */
+    private function confirmConflict(
+        SymfonyStyle $io,
+        TimesheetInterface $timesheet,
+        TimesheetSyncState $state,
+        bool $isQuestionAllowed
+    ): bool {
+        $io->warning(PlainText::removeControlSequences(sprintf(
+            'Conflict: the entry with ID %d (%s, %s) %s.',
+            $timesheet->zebraId,
+            $timesheet->activity->name,
+            $timesheet->date->format('Y-m-d'),
+            match (true) {
+                $timesheet->zebraUpdatedAt === null =>
+                    'differs from Zebra, and it is unknown which side was changed since the last push or pull',
+                $state === TimesheetSyncState::Conflict =>
+                    'was changed in Zebra since the last push or pull, and the local timesheet was changed as well',
+                default => 'was changed in Zebra since the last push or pull',
+            }
+        )));
+
+        if ($isQuestionAllowed && $io->confirm('Overwrite the entry in Zebra with the local timesheet?', false)) {
+            return true;
+        }
+
+        $io->writeln([
+            sprintf('  Use the version of Zebra:  zebra timesheet:pull %s --force', $timesheet->uuid),
+            sprintf('  Use the local version:     zebra timesheet:push %s --force --overwrite', $timesheet->uuid),
+        ]);
+
+        return false;
+    }
+
+    private function buildQuestion(TimesheetInterface $timesheet, bool $isConflict): string
+    {
+        $details = sprintf(
+            'Activity: %s, Time: %.2f hours, Date: %s',
+            PlainText::format($timesheet->activity->name),
+            $timesheet->time,
+            $timesheet->date->format('Y-m-d')
+        );
+        if ($timesheet->zebraId === null) {
+            return "Create new timesheet in Zebra? {$details}";
+        }
+
+        return sprintf(
+            'Update timesheet in Zebra? ID: %d, %s%s',
+            $timesheet->zebraId,
+            $details,
+            $isConflict ? ' (WARNING: this overwrites a change that was made in Zebra!)' : ''
+        );
+    }
+
+    private function displayResult(SymfonyStyle $io, TimesheetPushResult $result, bool $isNew): void
+    {
+        $zebraId = $result->timesheet->zebraId;
+
+        if ($result->differences !== []) {
+            $fields = [];
+            foreach ($result->differences as $field => $value) {
+                $fields[] = sprintf('%s (in Zebra: %s)', $field, $value);
+            }
+            $io->warning(PlainText::removeControlSequences(sprintf(
+                'The timesheet was %s in Zebra (ID: %d), but Zebra did not accept every value. Different: %s. ' .
+                'The local timesheet %s was kept and still counts as changed. ' .
+                'Correct the entry in Zebra, or run "zebra timesheet:pull %4$s --force" to use the version of Zebra.',
+                $isNew ? 'created' : 'updated',
+                $zebraId,
+                implode(', ', $fields),
+                $result->timesheet->uuid
+            )));
+        } else {
+            $io->writeln(sprintf(
+                '<info>%s timesheet in Zebra (ID: %d)</info>',
+                $isNew ? 'Created' : 'Updated',
+                $zebraId
+            ));
+        }
+
+        if ($result->isIndividualFlagLost) {
+            $io->warning(sprintf(
+                'Timesheet %s is an individual action, but Zebra does not show the entry with ID %d as individual. ' .
+                'The flag cannot be sent to Zebra. Check the entry there.',
+                $result->timesheet->uuid,
+                $zebraId
+            ));
+        }
+    }
+
+    /**
+     * @param array<string, int> $counts
+     */
+    private function displayTotals(SymfonyStyle $io, array $counts): int
+    {
+        $io->writeln('');
+        if ($counts['pushed'] > 0) {
+            $io->success(sprintf('Pushed %d timesheet(s)', $counts['pushed']));
+        }
+        if ($counts['upToDate'] > 0) {
+            $io->info(sprintf('%d timesheet(s) already up to date', $counts['upToDate']));
+        }
+        if ($counts['skipped'] > 0) {
+            $io->info(sprintf('Skipped %d timesheet(s)', $counts['skipped']));
+        }
+        if ($counts['incomplete'] > 0) {
+            $io->error(sprintf('%d timesheet(s) differ from Zebra after the push', $counts['incomplete']));
+        }
+        if ($counts['conflict'] > 0) {
+            $io->error(sprintf(
+                'Did not push %d timesheet(s) that were changed in Zebra. Use "timesheet:pull --force" to take the ' .
+                'version of Zebra, or "timesheet:push --overwrite" to replace it.',
+                $counts['conflict']
+            ));
+        }
+        if ($counts['failed'] > 0) {
+            $io->error(sprintf('Failed to push %d timesheet(s)', $counts['failed']));
+        }
+
+        return $counts['incomplete'] + $counts['conflict'] + $counts['failed'] > 0
+            ? Command::FAILURE
+            : Command::SUCCESS;
     }
 
     /**
@@ -310,20 +391,27 @@ class TimesheetPushCommand extends Command
      *
      * @param SymfonyStyle $io
      * @param array<TimesheetInterface> $timesheets
+     * @param array<string, TimesheetSyncState> $states By UUID
+     * @param array<string, string> $errors By UUID
      * @return void
      */
-    private function displayTimesheetSummary(SymfonyStyle $io, array $timesheets): void
+    private function displayTimesheetSummary(SymfonyStyle $io, array $timesheets, array $states, array $errors): void
     {
         $io->writeln('');
         $io->section('Timesheets to be pushed:');
 
         $rows = [];
         foreach ($timesheets as $index => $timesheet) {
-            $status = $timesheet->zebraId === null ? 'New' : 'Update';
+            $status = isset($errors[$timesheet->uuid]) ? 'Error' : match ($states[$timesheet->uuid] ?? null) {
+                null => 'New',
+                TimesheetSyncState::UpToDate => 'Up to date',
+                TimesheetSyncState::LocalChanged => 'Update',
+                TimesheetSyncState::RemoteChanged, TimesheetSyncState::Conflict => 'Conflict',
+            };
             $rows[] = [
                 $index + 1,
-                substr($timesheet->uuid, 0, 8) . '...',
-                $timesheet->activity->name,
+                $timesheet->uuid,
+                PlainText::format($timesheet->activity->name),
                 sprintf('%.2f', $timesheet->time),
                 $timesheet->date->format('Y-m-d'),
                 $status,
@@ -369,73 +457,6 @@ class TimesheetPushCommand extends Command
 
         return 'abort'; // Default to abort if something goes wrong
     }
-
-    /**
-     * Resolve timesheet identifier to a timesheet.
-     * Supports full UUID, partial UUID (prefix match), or negative index (e.g., -1 for last timesheet).
-     *
-     * @param string $identifier UUID, partial UUID, or index
-     * @return TimesheetInterface|null
-     */
-    private function resolveTimesheet(string $identifier): ?TimesheetInterface
-    {
-        // Check if it's a full UUID
-        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $identifier)) {
-            return $this->localRepository->get($identifier);
-        }
-
-        // Check if it's a partial UUID (hexadecimal string)
-        if (preg_match('/^[0-9a-f]+$/i', $identifier)) {
-            $allTimesheets = $this->localRepository->all();
-            $matches = [];
-
-            foreach ($allTimesheets as $timesheet) {
-                // Check if UUID starts with the provided prefix (case-insensitive)
-                if (stripos($timesheet->uuid, $identifier) === 0) {
-                    $matches[] = $timesheet;
-                }
-            }
-
-            // If exactly one match, return it
-            if (count($matches) === 1) {
-                return $matches[0];
-            }
-
-            // If multiple matches, return null (ambiguous)
-            if (count($matches) > 1) {
-                return null;
-            }
-        }
-
-        // Try as negative index (-1 for last, -2 for second-to-last)
-        if (preg_match('/^-?\d+$/', $identifier)) {
-            $index = (int) $identifier;
-            $allTimesheets = $this->localRepository->all();
-
-            // Sort by date (descending) and then by time (descending) - most recent first
-            usort($allTimesheets, static function ($a, $b) {
-                $dateCompare = $b->date->timestamp <=> $a->date->timestamp;
-                if ($dateCompare !== 0) {
-                    return $dateCompare;
-                }
-                return $b->time <=> $a->time;
-            });
-
-            // Convert negative index to positive array index
-            if ($index < 0) {
-                $arrayIndex = abs($index) - 1;
-            } else {
-                $arrayIndex = $index - 1;
-            }
-
-            if ($arrayIndex >= 0 && $arrayIndex < count($allTimesheets)) {
-                return $allTimesheets[$arrayIndex];
-            }
-        }
-
-        return null;
-    }
-
 
     public function complete(CompletionInput $input, CompletionSuggestions $suggestions): void
     {
