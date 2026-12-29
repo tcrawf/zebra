@@ -13,14 +13,23 @@ use Symfony\Component\Console\Completion\CompletionInput;
 use Symfony\Component\Console\Completion\CompletionSuggestions;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Autocompletion\FrameAutocompletion;
-use Tcrawf\Zebra\Frame\FrameInterface;
+use Tcrawf\Zebra\Command\Trait\ErrorOutputTrait;
+use Tcrawf\Zebra\Command\Trait\FrameResolutionTrait;
+use Tcrawf\Zebra\Command\Trait\TimesheetWarningTrait;
+use Tcrawf\Zebra\Frame\FrameFormatter;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
+use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 
 class RemoveCommand extends Command
 {
+    use FrameResolutionTrait;
+    use TimesheetWarningTrait;
+    use ErrorOutputTrait;
+
     public function __construct(
         private readonly FrameRepositoryInterface $frameRepository,
-        private readonly FrameAutocompletion $autocompletion
+        private readonly FrameAutocompletion $autocompletion,
+        private readonly LocalTimesheetRepositoryInterface $timesheetRepository
     ) {
         parent::__construct();
     }
@@ -42,19 +51,26 @@ class RemoveCommand extends Command
         $frame = $this->resolveFrame($frameIdentifier);
 
         if ($frame === null) {
-            $io->writeln("<fg=red>Frame '{$frameIdentifier}' not found</fg=red>");
+            $io->writeln('<fg=red>Frame \'' . PlainText::format($frameIdentifier) . '\' not found</fg=red>');
             return Command::FAILURE;
         }
 
         $force = $input->getOption('force');
+
+        if (!$force && !$input->isInteractive()) {
+            $io->writeln('<fg=red>The frame was not removed. Use --force to remove it without confirmation.</fg=red>');
+            return Command::FAILURE;
+        }
+
+        $this->warnAboutTimesheets($io, $frame);
 
         if (!$force) {
             $confirmed = $io->confirm(
                 sprintf(
                     'Are you sure you want to remove frame %s (Activity: %s, Start: %s)?',
                     $frame->uuid,
-                    $frame->activity->name,
-                    $frame->startTime->toDateTimeString()
+                    PlainText::format($frame->activity->name),
+                    FrameFormatter::formatStart($frame)->toDateTimeString()
                 ),
                 false
             );
@@ -70,43 +86,19 @@ class RemoveCommand extends Command
             $io->writeln('<info>Frame removed successfully.</info>');
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->writeln('<fg=red>An error occurred: ' . $e->getMessage() . '</fg=red>');
+            $this->writeException($io, $e);
             return Command::FAILURE;
         }
     }
 
-    /**
-     * Resolve a frame by UUID or negative index.
-     *
-     * @param string $identifier Frame UUID or negative index (-1, -2, etc.)
-     * @return FrameInterface|null
-     */
-    private function resolveFrame(string $identifier): ?FrameInterface
+    protected function getFrameRepository(): FrameRepositoryInterface
     {
-        // Check if it's a negative index
-        if (preg_match('/^-?\d+$/', $identifier)) {
-            $index = (int) $identifier;
-            $allFrames = $this->frameRepository->all();
+        return $this->frameRepository;
+    }
 
-            // Sort by start time, descending (most recent first)
-            usort($allFrames, static fn($a, $b) => $b->startTime->timestamp <=> $a->startTime->timestamp);
-
-            // Convert negative index to positive array index
-            if ($index < 0) {
-                $arrayIndex = abs($index) - 1;
-            } else {
-                $arrayIndex = $index - 1;
-            }
-
-            if ($arrayIndex >= 0 && $arrayIndex < count($allFrames)) {
-                return $allFrames[$arrayIndex];
-            }
-
-            return null;
-        }
-
-        // Try as UUID
-        return $this->frameRepository->get($identifier);
+    protected function getTimesheetRepository(): LocalTimesheetRepositoryInterface
+    {
+        return $this->timesheetRepository;
     }
 
     public function complete(CompletionInput $input, CompletionSuggestions $suggestions): void

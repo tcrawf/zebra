@@ -16,6 +16,7 @@ use Tcrawf\Zebra\EntityKey\EntityKey;
 use Tcrawf\Zebra\Frame\Frame;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Role\Role;
+use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Uuid\Uuid;
 
 class RemoveCommandTest extends TestCase
@@ -32,7 +33,11 @@ class RemoveCommandTest extends TestCase
     {
         $this->frameRepository = $this->createMock(FrameRepositoryInterface::class);
         $this->autocompletion = $this->createMock(FrameAutocompletion::class);
-        $this->command = new RemoveCommand($this->frameRepository, $this->autocompletion);
+        $this->command = new RemoveCommand(
+            $this->frameRepository,
+            $this->autocompletion,
+            $this->createStub(LocalTimesheetRepositoryInterface::class)
+        );
 
         $application = new Application();
         $application->add($this->command);

@@ -31,8 +31,8 @@ trait FrameResolutionTrait
             $identifier = '-1';
         }
 
-        // A UUID has eight characters, which can all be digits
-        if (preg_match('/^-?\d+$/', $identifier) !== 1 || strlen($identifier) === 8) {
+        // A UUID always contains a letter
+        if (preg_match('/^-?\d+$/', $identifier) !== 1) {
             $currentFrame = $frames->getCurrent();
 
             return $frames->get($identifier) ?? ($currentFrame?->uuid === $identifier ? $currentFrame : null);

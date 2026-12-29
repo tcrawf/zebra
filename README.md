@@ -173,8 +173,8 @@ The description follows the activity and starts with a `+`: `zebra start my_acti
 #### Frame Management
 
 - **frames** - Display all frame IDs
-- **edit** - Edit an existing frame
-- **remove** - Remove a frame
+- **edit** - Edit an existing frame (`--force` allows overlapping times)
+- **remove** - Remove a frame (scripts need `--force`, because there is no confirmation)
 
 #### Project & Activity Management
 

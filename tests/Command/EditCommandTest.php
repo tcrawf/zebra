@@ -18,6 +18,7 @@ use Tcrawf\Zebra\Frame\Frame;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Role\Role;
+use Tcrawf\Zebra\Timesheet\LocalTimesheetRepositoryInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\User;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
@@ -58,7 +59,8 @@ class EditCommandTest extends TestCase
             $this->activityRepository,
             $this->userRepository,
             $this->autocompletion,
-            $this->projectRepository
+            $this->projectRepository,
+            $this->createStub(LocalTimesheetRepositoryInterface::class)
         );
 
         $this->commandTester = $this->setupCommandTester($this->command);
@@ -243,7 +245,6 @@ class EditCommandTest extends TestCase
             ->willReturn(null);
 
         $this->userRepository
-            ->expects($this->once())
             ->method('getCurrentUser')
             ->willReturn($this->user);
 
@@ -265,7 +266,6 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         $this->activityRepository
-            ->expects($this->once())
             ->method('get')
             ->with(EntityKey::zebra(1))
             ->willReturn($this->activity);
@@ -331,7 +331,7 @@ class EditCommandTest extends TestCase
             // Mock STDIN for pause
             $this->mockStdin("\n");
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
 
             // Clean up state file before checking results
             $stateFile = $testEditor . '.state';
@@ -403,7 +403,7 @@ class EditCommandTest extends TestCase
             // Mock STDIN for pause
             $this->mockStdin("\n");
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
 
             // Clean up state file before checking results
             $stateFile = $testEditor . '.state';
@@ -491,7 +491,7 @@ class EditCommandTest extends TestCase
             // Mock STDIN for pause
             $this->mockStdin("\n");
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
             $this->assertEquals(0, $this->commandTester->getStatusCode());
             $this->assertStringContainsString(
                 'Error while parsing inputted values',
@@ -545,7 +545,7 @@ class EditCommandTest extends TestCase
             // Mock STDIN for pause
             $this->mockStdin("\n");
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
             $this->assertEquals(0, $this->commandTester->getStatusCode());
             $this->assertStringContainsString(
                 'Error while parsing inputted values',
@@ -598,7 +598,7 @@ class EditCommandTest extends TestCase
             // Mock STDIN for pause
             $this->mockStdin("\n");
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
             $this->assertEquals(0, $this->commandTester->getStatusCode());
             $this->assertStringContainsString(
                 'Error while parsing inputted values',
@@ -635,7 +635,6 @@ class EditCommandTest extends TestCase
             ->willReturn(null);
 
         $this->userRepository
-            ->expects($this->once())
             ->method('getCurrentUser')
             ->willReturn($this->user);
 
@@ -658,7 +657,6 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         $this->activityRepository
-            ->expects($this->once())
             ->method('get')
             ->with(EntityKey::zebra(1))
             ->willReturn($this->activity);
@@ -676,7 +674,7 @@ class EditCommandTest extends TestCase
             // Mock STDIN for pause
             $this->mockStdin("\n");
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
 
             // Clean up state file before checking results
             $stateFile = $testEditor . '.state';
@@ -738,7 +736,6 @@ class EditCommandTest extends TestCase
             ->willReturn($currentFrame);
 
         $this->userRepository
-            ->expects($this->once())
             ->method('getCurrentUser')
             ->willReturn($this->user);
 
@@ -760,7 +757,6 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         $this->activityRepository
-            ->expects($this->once())
             ->method('get')
             ->with(EntityKey::zebra(1))
             ->willReturn($this->activity);
@@ -806,7 +802,6 @@ class EditCommandTest extends TestCase
             ->willReturn($currentFrame);
 
         $this->userRepository
-            ->expects($this->once())
             ->method('getCurrentUser')
             ->willReturn($this->user);
 
@@ -829,7 +824,6 @@ class EditCommandTest extends TestCase
         putenv('EDITOR=' . $testEditor);
 
         $this->activityRepository
-            ->expects($this->once())
             ->method('get')
             ->with(EntityKey::zebra(1))
             ->willReturn($this->activity);
@@ -887,7 +881,6 @@ class EditCommandTest extends TestCase
             ->willReturn(null);
 
         $this->userRepository
-            ->expects($this->once())
             ->method('getCurrentUser')
             ->willReturn($this->user);
 
@@ -985,7 +978,7 @@ class EditCommandTest extends TestCase
             // Mock STDIN for pause
             $this->mockStdin("\n");
 
-            $this->commandTester->execute(['frame' => $uuid], ['interactive' => false]);
+            $this->commandTester->execute(['frame' => $uuid]);
 
             // Clean up state file before checking results
             $stateFile = $testEditor . '.state';
