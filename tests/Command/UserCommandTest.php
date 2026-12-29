@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tcrawf\Zebra\Tests\Command;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\MockObject\MockObject;
 use Symfony\Component\Console\Application;
@@ -149,7 +150,7 @@ class UserCommandTest extends TestCase
                 $this->fail("Unexpected call to set with key '{$key}' and value " . var_export($value, true));
             });
 
-        $this->commandTester->setInputs(['test@example.com', 'Manager']);
+        $this->commandTester->setInputs(['test@example.com', '1']);
         $this->commandTester->execute(['--init' => true]);
 
         $this->assertEquals(0, $this->commandTester->getStatusCode());
@@ -259,7 +260,7 @@ class UserCommandTest extends TestCase
                 $this->fail("Unexpected call to set with key '{$key}' and value " . var_export($value, true));
             });
 
-        $this->commandTester->setInputs(['test@example.com', 'Developer']);
+        $this->commandTester->setInputs(['test@example.com', '0']);
         $this->commandTester->execute(['--init' => true]);
 
         $this->assertEquals(0, $this->commandTester->getStatusCode());
@@ -398,9 +399,8 @@ class UserCommandTest extends TestCase
             ->willReturn($user);
 
         $this->configStorage
-            ->expects($this->once())
-            ->method('set')
-            ->with('user.id', 100);
+            ->expects($this->never())
+            ->method('set');
 
         $this->commandTester->execute([
             '--init' => true,
@@ -437,9 +437,8 @@ class UserCommandTest extends TestCase
             ->willReturn($user);
 
         $this->configStorage
-            ->expects($this->once())
-            ->method('set')
-            ->with('user.id', 100);
+            ->expects($this->never())
+            ->method('set');
 
         $this->commandTester->execute([
             '--init' => true,
@@ -452,5 +451,77 @@ class UserCommandTest extends TestCase
             "Role 'InvalidRole' not found for this user.",
             $this->commandTester->getDisplay()
         );
+    }
+
+    #[DataProvider('roleOptions')]
+    public function testRoleOption(string $option, ?int $expectedId, string $message): void
+    {
+        $stored = $this->initializeUserWithSimilarRoles(['--role' => $option]);
+
+        $this->assertStringContainsString($message, $this->commandTester->getDisplay());
+        $this->assertSame($expectedId === null ? 1 : 0, $this->commandTester->getStatusCode());
+        $this->assertSame(
+            $expectedId === null ? [] : ['user.id' => 42, 'user.defaultRole.id' => $expectedId],
+            $stored
+        );
+    }
+
+    /**
+     * @return array<string, array{string, int|null, string}>
+     */
+    public static function roleOptions(): array
+    {
+        return [
+            'exact name before part of a name' => ['design', 6, 'Default role set to: Design'],
+            'full name' => ['Dev Bern', 9, 'Default role set to: Dev'],
+            'part of one name' => ['senior dev', 7, 'Default role set to: Senior Dev'],
+            'ID' => ['8', 8, 'Default role set to: Dev'],
+            'several exact names' => ['Dev', null, 'Dev Bern (ID: 9)'],
+            'part of several names' => ['de', null, 'Several roles match'],
+            'empty' => ['', null, 'The role is empty'],
+            'unknown' => ['x', null, "Role 'x' not found"],
+        ];
+    }
+
+    public function testInteractiveChoiceBetweenRolesWithTheSameName(): void
+    {
+        $this->commandTester->setInputs(['2']);
+
+        $stored = $this->initializeUserWithSimilarRoles([]);
+
+        $this->assertSame(9, $stored['user.defaultRole.id'] ?? null);
+    }
+
+    /**
+     * @param array<string, string> $options
+     * @return array<string, mixed> The stored configuration
+     */
+    private function initializeUserWithSimilarRoles(array $options): array
+    {
+        $this->userRepository->method('getByEmail')->willReturn(new User(
+            id: 42,
+            username: 'test',
+            firstname: 'Test',
+            lastname: 'User',
+            name: 'Test User',
+            email: 'test@example.com',
+            roles: [
+                new Role(7, null, 'Senior Dev', 'Senior Dev Zurich'),
+                new Role(8, null, 'Dev', 'Dev Zurich'),
+                new Role(9, null, 'Dev', 'Dev Bern'),
+                new Role(5, null, 'Lead Designer', 'Lead Designer'),
+                new Role(6, null, 'Design', 'Design'),
+            ]
+        ));
+        $stored = [];
+        $this->configStorage->method('set')->willReturnCallback(
+            static function (string $key, mixed $value) use (&$stored): void {
+                $stored[$key] = $value;
+            }
+        );
+
+        $this->commandTester->execute(['--init' => true, '--email' => 'test@example.com'] + $options);
+
+        return $stored;
     }
 }

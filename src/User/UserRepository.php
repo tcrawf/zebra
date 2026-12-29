@@ -92,7 +92,7 @@ class UserRepository implements UserRepositoryInterface
 
     /**
      * Get a user by email.
-     * Finds the user ID by email, then uses getById() which caches the result.
+     * Always fetches the user from the API, because cached data can lack new roles, and updates the cache.
      *
      * @param string $email
      * @return UserInterface|null
@@ -107,8 +107,9 @@ class UserRepository implements UserRepositoryInterface
             return null;
         }
 
-        // Use getById which will cache the user
-        return $this->getById($userId);
+        $this->saveToCache($userId, $this->apiService->fetchById($userId));
+
+        return $this->loadFromCache($userId);
     }
 
     /**
