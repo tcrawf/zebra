@@ -7,7 +7,6 @@ namespace Tcrawf\Zebra\Frame;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use InvalidArgumentException;
-use RuntimeException;
 use Tcrawf\Zebra\Activity\ActivityInterface;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\EntityKey\EntitySource;
@@ -86,28 +85,14 @@ class FrameRepository implements FrameRepositoryInterface
      */
     public function allocateUnusedFrameUuid(): UuidInterface
     {
-        /** @var array<string, true> $used */
-        $used = [];
-        foreach (array_keys($this->loadFromStorage()) as $uuid) {
-            $used[$uuid] = true;
-        }
+        $usedIds = array_keys($this->loadFromStorage());
 
         $current = $this->getCurrent();
         if ($current !== null) {
-            $used[$current->uuid] = true;
+            $usedIds[] = $current->uuid;
         }
 
-        $maxAttempts = 256;
-        for ($attempt = 0; $attempt < $maxAttempts; ++$attempt) {
-            $candidate = Uuid::random();
-            if (!isset($used[$candidate->getHex()])) {
-                return $candidate;
-            }
-        }
-
-        throw new RuntimeException(
-            "Failed to allocate an unused frame UUID after {$maxAttempts} attempts."
-        );
+        return Uuid::unused($usedIds);
     }
 
     /**

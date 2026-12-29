@@ -107,7 +107,11 @@ class TimesheetSyncService implements TimesheetSyncServiceInterface
                 : null;
 
             if ($localTimesheet === null) {
-                // New timesheet - save to local
+                // New timesheet - save to local. Its random ID could belong to another local timesheet.
+                $remoteTimesheet = TimesheetFactory::copyWithUuid(
+                    $remoteTimesheet,
+                    $this->localRepository->allocateUnusedUuid()
+                );
                 $this->localRepository->save($remoteTimesheet);
                 $pulledTimesheets[] = $remoteTimesheet;
             } else {

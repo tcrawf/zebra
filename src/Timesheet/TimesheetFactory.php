@@ -57,6 +57,24 @@ class TimesheetFactory
         );
     }
 
+    public static function copyWithUuid(TimesheetInterface $timesheet, UuidInterface $uuid): Timesheet
+    {
+        return self::create(
+            $timesheet->activity,
+            $timesheet->description,
+            $timesheet->clientDescription,
+            $timesheet->time,
+            $timesheet->date,
+            $timesheet->role,
+            $timesheet->individualAction,
+            $timesheet->frameUuids,
+            $timesheet->zebraId,
+            $timesheet->updatedAt,
+            $uuid,
+            $timesheet->doNotSync
+        );
+    }
+
     public static function fromArray(
         array $data,
         ?ActivityRepositoryInterface $activityRepository = null,

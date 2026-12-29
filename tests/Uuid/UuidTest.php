@@ -155,4 +155,21 @@ class UuidTest extends TestCase
             $this->assertEquals($uuidString, $uuid->toString());
         }
     }
+
+    public function testUnusedSkipsExistingIds(): void
+    {
+        $candidates = ['aaaaaaa1', 'aaaaaaa2', 'aaaaaaa3'];
+        $generate = static function () use (&$candidates): Uuid {
+            return new Uuid(array_shift($candidates));
+        };
+
+        $this->assertSame('aaaaaaa3', Uuid::unused(['aaaaaaa1', 'aaaaaaa2'], $generate)->getHex());
+    }
+
+    public function testUnusedGivesUpWhenEveryIdExists(): void
+    {
+        $this->expectException(\RuntimeException::class);
+
+        Uuid::unused(['aaaaaaa1'], static fn(): Uuid => new Uuid('aaaaaaa1'));
+    }
 }

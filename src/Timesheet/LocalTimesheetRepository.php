@@ -10,6 +10,8 @@ use InvalidArgumentException;
 use Tcrawf\Zebra\Activity\ActivityRepositoryInterface;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 use Tcrawf\Zebra\User\UserRepositoryInterface;
+use Tcrawf\Zebra\Uuid\Uuid;
+use Tcrawf\Zebra\Uuid\UuidInterface;
 
 /**
  * Repository for storing and retrieving local timesheets.
@@ -55,6 +57,11 @@ class LocalTimesheetRepository implements LocalTimesheetRepositoryInterface
 
             return $timesheets;
         });
+    }
+
+    public function allocateUnusedUuid(): UuidInterface
+    {
+        return Uuid::unused(array_keys($this->loadFromStorage()));
     }
 
     /**

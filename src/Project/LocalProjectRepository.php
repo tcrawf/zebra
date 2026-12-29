@@ -194,7 +194,7 @@ class LocalProjectRepository implements LocalProjectRepositoryInterface
      */
     public function create(string $name, string $description, int $status = 1): ProjectInterface
     {
-        $uuid = Uuid::random();
+        $uuid = Uuid::unused(array_keys($this->loadFromStorage()));
         $projectEntityKey = EntityKey::local($uuid);
 
         $project = new Project(

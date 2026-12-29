@@ -8,6 +8,8 @@ use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use InvalidArgumentException;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
+use Tcrawf\Zebra\Uuid\Uuid;
+use Tcrawf\Zebra\Uuid\UuidInterface;
 
 /**
  * Repository for storing and retrieving tasks.
@@ -43,6 +45,11 @@ class TaskRepository implements TaskRepositoryInterface
 
             return $tasks;
         });
+    }
+
+    public function allocateUnusedUuid(): UuidInterface
+    {
+        return Uuid::unused(array_keys($this->loadFromStorage()));
     }
 
     /**

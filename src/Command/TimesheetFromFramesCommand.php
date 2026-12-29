@@ -360,7 +360,8 @@ class TimesheetFromFramesCommand extends Command
                     $isIndividual,
                     $frameUuids,
                     null, // No zebraId initially
-                    null  // updatedAt will default to current time
+                    null, // updatedAt will default to current time
+                    $this->timesheetRepository->allocateUnusedUuid()
                 );
 
                 if ($dryRun) {

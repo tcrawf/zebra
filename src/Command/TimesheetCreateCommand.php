@@ -153,7 +153,8 @@ class TimesheetCreateCommand extends Command
                 $isIndividual,
                 [], // No frame UUIDs for manually created timesheets
                 null, // No zebraId initially
-                null // updatedAt will default to current time
+                null, // updatedAt will default to current time
+                $this->timesheetRepository->allocateUnusedUuid()
             );
 
             // Save to local repository
