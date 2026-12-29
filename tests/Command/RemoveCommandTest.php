@@ -219,8 +219,7 @@ class RemoveCommandTest extends TestCase
             ->expects($this->never())
             ->method('remove');
 
-        // Mock STDIN for "no" response
-        $this->mockStdin("no\n");
+        $this->commandTester->setInputs(['no']);
 
         $this->commandTester->execute([
             'frame' => $this->frame->uuid,
@@ -278,17 +277,5 @@ class RemoveCommandTest extends TestCase
         $this->assertEquals(1, $this->commandTester->getStatusCode());
         $output = $this->commandTester->getDisplay();
         $this->assertStringContainsString('An error occurred: Storage error', $output);
-    }
-
-    /**
-     * Mock STDIN input for interactive commands.
-     */
-    private function mockStdin(string $input): void
-    {
-        $stream = fopen('php://memory', 'r+', false);
-        fwrite($stream, $input);
-        rewind($stream);
-        // Note: This is a simplified mock - in real tests, you might need more sophisticated mocking
-        // For now, we'll rely on CommandTester's interactive mode handling
     }
 }

@@ -58,8 +58,7 @@ class RemoveCommand extends Command
         $force = $input->getOption('force');
 
         if (!$force && !$input->isInteractive()) {
-            $io->writeln('<fg=red>The frame was not removed. Use --force to remove it without confirmation.</fg=red>');
-            return Command::FAILURE;
+            return $this->failWithoutConfirmation($io);
         }
 
         $this->warnAboutTimesheets($io, $frame);
@@ -74,6 +73,11 @@ class RemoveCommand extends Command
                 ),
                 false
             );
+
+            // Symfony switches interaction off when the input ends before an answer, e.g. with "< /dev/null"
+            if (!$confirmed && !$input->isInteractive()) {
+                return $this->failWithoutConfirmation($io);
+            }
 
             if (!$confirmed) {
                 $io->info('Frame removal cancelled.');
@@ -106,5 +110,12 @@ class RemoveCommand extends Command
         if ($input->mustSuggestArgumentValuesFor('frame')) {
             $this->autocompletion->suggest($input, $suggestions);
         }
+    }
+
+    private function failWithoutConfirmation(SymfonyStyle $io): int
+    {
+        $io->writeln('<fg=red>The frame was not removed. Use --force to remove it without confirmation.</fg=red>');
+
+        return Command::FAILURE;
     }
 }

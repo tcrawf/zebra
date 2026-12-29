@@ -229,6 +229,15 @@ class ChangeFrameCommandsTest extends TrackingTestCase
         $this->assertCount(1, $this->frames->all());
     }
 
+    public function testRemoveFailsWhenTheInputEndsBeforeTheAnswer(): void
+    {
+        $this->addFrame('09:00', '10:00');
+
+        $this->assertSame(1, $this->remove(['frame' => '-1'], []));
+        $this->assertStringContainsString('--force', $this->display);
+        $this->assertCount(1, $this->frames->all());
+    }
+
     private function load(FrameInterface $frame): FrameInterface
     {
         $loaded = $this->frames->get($frame->uuid);
