@@ -7,24 +7,30 @@ namespace Tcrawf\Zebra\Command;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
-use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Command\Trait\CommandInputParserTrait;
 use Tcrawf\Zebra\Command\Trait\DateRangeParserTrait;
 use Tcrawf\Zebra\Command\Trait\PagerTrait;
+use Tcrawf\Zebra\Command\Trait\ReportFramesTrait;
+use Tcrawf\Zebra\Frame\FrameInterface;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
+use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
 use Tcrawf\Zebra\Report\ReportServiceInterface;
+use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 
 class ReportCommand extends Command
 {
     use CommandInputParserTrait;
     use DateRangeParserTrait;
     use PagerTrait;
+    use ReportFramesTrait;
 
     public function __construct(
         private readonly FrameRepositoryInterface $frameRepository,
-        private readonly ReportServiceInterface $reportService
+        private readonly ReportServiceInterface $reportService,
+        private readonly TimezoneFormatter $timezoneFormatter,
+        private readonly ProjectRepositoryInterface $projectRepository
     ) {
         parent::__construct();
     }
@@ -40,90 +46,34 @@ class ReportCommand extends Command
             ->addOption('week', 'w', InputOption::VALUE_NONE, 'Current week')
             ->addOption('month', 'm', InputOption::VALUE_NONE, 'Current month')
             ->addOption('year', 'y', InputOption::VALUE_NONE, 'Current year')
-            ->addOption(
-                'project',
-                'p',
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Filter by project IDs'
-            )
-            ->addOption(
-                'ignore-project',
-                null,
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Exclude project IDs'
-            )
-            ->addOption(
-                'issue-key',
-                null,
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Filter by issue keys'
-            )
-            ->addOption(
-                'ignore-issue-key',
-                null,
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Exclude issue keys'
-            )
-            ->addOption('current', null, InputOption::VALUE_NONE, 'Include current frame')
-            ->addOption('no-current', null, InputOption::VALUE_NONE, 'Do not include current frame')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Format output as JSON')
             ->addOption('csv', null, InputOption::VALUE_NONE, 'Format output as CSV')
             ->addOption('pager', null, InputOption::VALUE_NONE, 'Use pager for output')
             ->addOption('no-pager', null, InputOption::VALUE_NONE, 'Do not use pager');
+        $this->addFilterOptions();
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $io = new SymfonyStyle($input, $output);
-
         try {
-            // Parse date range
             [$from, $to] = $this->parseDateRange($input);
 
-            // Get filter options
-            $projectIds = $this->parseIntArray($input->getOption('project'));
-            $ignoreProjectIds = $this->parseIntArray($input->getOption('ignore-project'));
-            $issueKeys = $input->getOption('issue-key');
-            $ignoreIssueKeys = $input->getOption('ignore-issue-key');
-            $includeCurrent = $this->shouldIncludeCurrent($input);
+            $frames = $this->getFilteredFrames($input, $output, $from, $to);
+            $runningFrame = $this->findRunningFrame($frames);
+            $report = $this->reportService->generateReport($this->countUntilNow($frames, $runningFrame), $from, $to);
 
-            // Get frames
-            $frames = $this->frameRepository->filter(
-                $projectIds,
-                $issueKeys,
-                $ignoreProjectIds,
-                $ignoreIssueKeys,
-                $from,
-                $to,
-                true // include partial frames
-            );
-
-            // Add current frame if requested
-            if ($includeCurrent) {
-                $currentFrame = $this->frameRepository->getCurrent();
-                if ($currentFrame !== null) {
-                    $frames[] = $currentFrame;
-                }
-            }
-
-            // Generate report
-            $report = $this->reportService->generateReport($frames, $from, $to);
-
-            // Format output
             $outputFormat = $this->getOutputFormat($input);
-            $outputContent = $this->formatOutput($report, $outputFormat);
-
-            // Display output
-            $usePager = $this->shouldUsePager($input);
-            if ($usePager && $outputFormat === 'plain' && $output instanceof ConsoleOutputInterface) {
-                $output->getErrorOutput()->writeln($outputContent);
-            } else {
-                $io->writeln($outputContent);
-            }
+            $this->display(
+                $this->formatOutput($report, $outputFormat, $runningFrame),
+                $output,
+                $outputFormat === 'plain' && $this->shouldUsePager($input)
+            );
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->writeln('<fg=red>An error occurred: ' . $e->getMessage() . '</fg=red>');
+            (new SymfonyStyle($input, $output))->getErrorStyle()->error(
+                PlainText::removeControlSequences($e->getMessage())
+            );
             return Command::FAILURE;
         }
     }
@@ -137,19 +87,46 @@ class ReportCommand extends Command
         return false;
     }
 
+    protected function getFrameRepository(): FrameRepositoryInterface
+    {
+        return $this->frameRepository;
+    }
+
+    protected function getProjectRepository(): ProjectRepositoryInterface
+    {
+        return $this->projectRepository;
+    }
+
     /**
      * Format output based on format type.
      *
      * @param array<string, mixed> $report
      * @param string $format
+     * @param FrameInterface|null $runningFrame The running frame, if its time is part of the report
      * @return string
      */
-    private function formatOutput(array $report, string $format): string
+    private function formatOutput(array $report, string $format, ?FrameInterface $runningFrame): string
     {
-        return match ($format) {
-            'json' => $this->reportService->formatJson($report),
-            'csv' => $this->reportService->formatCsv($report),
-            default => implode("\n", $this->reportService->formatPlainText($report)),
-        };
+        if ($format === 'csv') {
+            return $this->reportService->formatCsv($report);
+        }
+
+        if ($format === 'json') {
+            if ($runningFrame !== null) {
+                $report['runningFrame'] = $runningFrame->uuid;
+            }
+            return $this->reportService->formatJson($report);
+        }
+
+        $lines = $this->reportService->formatPlainText($report);
+        if ($runningFrame !== null) {
+            $lines[] = sprintf(
+                'Includes the time until now of the running frame %s (started %s).',
+                $runningFrame->uuid,
+                $this->timezoneFormatter->formatLocal($runningFrame->startTime, 'd M Y H:i')
+            );
+        }
+
+        return implode("\n", $lines);
     }
 }

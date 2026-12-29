@@ -20,11 +20,6 @@ class DateRangeParserTraitTest extends TestCase
     {
         $this->command = new class {
             use DateRangeParserTrait;
-
-            protected function shouldParseDatesInUtc(): bool
-            {
-                return false;
-            }
         };
     }
 

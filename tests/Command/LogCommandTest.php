@@ -59,6 +59,9 @@ class LogCommandTest extends TestCase
         $this->projectRepository
             ->method('get')
             ->willReturn($this->project);
+        $this->projectRepository
+            ->method('all')
+            ->willReturn([$this->project]);
     }
 
     public function testCommandName(): void

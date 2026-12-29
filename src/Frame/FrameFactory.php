@@ -66,7 +66,7 @@ class FrameFactory
         $isIndividual = (bool) $data['isIndividual'];
 
         // Handle activity: only support normalized format (only key)
-        $activityData = $data['activity'];
+        $activityData = $data['activity'] ?? null;
         $activityKey = null;
 
         if (is_array($activityData)) {
@@ -90,7 +90,7 @@ class FrameFactory
         $roleId = null;
         if (isset($data['roleId'])) {
             // New format: only roleId
-            $roleId = is_int($data['roleId']) ? $data['roleId'] : null;
+            $roleId = filter_var($data['roleId'], FILTER_VALIDATE_INT, FILTER_NULL_ON_FAILURE);
         } elseif (isset($data['role'])) {
             // Old format: full role object (for backward compatibility during migration)
             if (is_array($data['role']) && isset($data['role']['id'])) {

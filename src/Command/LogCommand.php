@@ -20,12 +20,12 @@ use Tcrawf\Zebra\Command\Trait\DateRangeParserTrait;
 use Tcrawf\Zebra\Command\Trait\FormattingTrait;
 use Tcrawf\Zebra\Command\Trait\PagerTrait;
 use Tcrawf\Zebra\Command\Trait\ProjectNameHelperTrait;
-use Tcrawf\Zebra\EntityKey\EntityKey;
-use Tcrawf\Zebra\EntityKey\EntityKeyInterface;
+use Tcrawf\Zebra\Command\Trait\ReportFramesTrait;
 use Tcrawf\Zebra\EntityKey\EntitySource;
 use Tcrawf\Zebra\Frame\FrameInterface;
 use Tcrawf\Zebra\Frame\FrameRepositoryInterface;
 use Tcrawf\Zebra\Project\ProjectRepositoryInterface;
+use Tcrawf\Zebra\Report\Csv;
 use Tcrawf\Zebra\Timezone\TimezoneFormatter;
 
 class LogCommand extends Command
@@ -35,6 +35,7 @@ class LogCommand extends Command
     use FormattingTrait;
     use PagerTrait;
     use ProjectNameHelperTrait;
+    use ReportFramesTrait;
 
     public function __construct(
         private readonly FrameRepositoryInterface $frameRepository,
@@ -57,32 +58,6 @@ class LogCommand extends Command
             ->addOption('week', 'w', InputOption::VALUE_NONE, 'Current week')
             ->addOption('month', 'm', InputOption::VALUE_NONE, 'Current month')
             ->addOption('year', 'y', InputOption::VALUE_NONE, 'Current year')
-            ->addOption(
-                'project',
-                'p',
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Filter by project IDs'
-            )
-            ->addOption(
-                'ignore-project',
-                null,
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Exclude project IDs'
-            )
-            ->addOption(
-                'issue-key',
-                null,
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Filter by issue keys'
-            )
-            ->addOption(
-                'ignore-issue-key',
-                null,
-                InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
-                'Exclude issue keys'
-            )
-            ->addOption('current', null, InputOption::VALUE_NONE, 'Include current frame')
-            ->addOption('no-current', null, InputOption::VALUE_NONE, 'Do not include current frame')
             ->addOption('local', 'l', InputOption::VALUE_NONE, 'Show only frames from local projects')
             ->addOption('reverse', null, InputOption::VALUE_NONE, 'Reverse order')
             ->addOption('no-reverse', null, InputOption::VALUE_NONE, 'Do not reverse order')
@@ -90,105 +65,17 @@ class LogCommand extends Command
             ->addOption('csv', null, InputOption::VALUE_NONE, 'Format output as CSV')
             ->addOption('pager', null, InputOption::VALUE_NONE, 'Use pager for output')
             ->addOption('no-pager', null, InputOption::VALUE_NONE, 'Do not use pager');
+        $this->addFilterOptions();
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $io = new SymfonyStyle($input, $output);
-
         try {
             // Parse date range
             [$from, $to] = $this->parseDateRange($input);
 
-            // Get filter options
-            $projectOptions = $input->getOption('project');
-            $ignoreProjectOptions = $input->getOption('ignore-project');
-            $issueKeys = $input->getOption('issue-key');
-            $ignoreIssueKeys = $input->getOption('ignore-issue-key');
-            $includeCurrent = $this->shouldIncludeCurrent($input);
+            $frames = $this->getFilteredFrames($input, $output, $from, $to);
             $reverse = $this->shouldReverse($input);
-
-            // Resolve project identifiers to entity keys
-            $projectEntityKeys = $this->resolveProjectIdentifiers($projectOptions, $io);
-            $ignoreProjectEntityKeys = $this->resolveProjectIdentifiers($ignoreProjectOptions, $io);
-
-            // Separate Zebra project IDs and local project entity keys
-            $zebraProjectIds = [];
-            $localProjectKeys = [];
-            foreach ($projectEntityKeys ?? [] as $entityKey) {
-                if ($entityKey->source === \Tcrawf\Zebra\EntityKey\EntitySource::Zebra && is_int($entityKey->id)) {
-                    $zebraProjectIds[] = $entityKey->id;
-                } else {
-                    $localProjectKeys[] = $entityKey;
-                }
-            }
-
-            $ignoreZebraProjectIds = [];
-            $ignoreLocalProjectKeys = [];
-            foreach ($ignoreProjectEntityKeys ?? [] as $entityKey) {
-                if ($entityKey->source === \Tcrawf\Zebra\EntityKey\EntitySource::Zebra && is_int($entityKey->id)) {
-                    $ignoreZebraProjectIds[] = $entityKey->id;
-                } else {
-                    $ignoreLocalProjectKeys[] = $entityKey;
-                }
-            }
-
-            // Get frames (filter by Zebra project IDs)
-            $frames = $this->frameRepository->filter(
-                !empty($zebraProjectIds) ? $zebraProjectIds : null,
-                $issueKeys,
-                !empty($ignoreZebraProjectIds) ? $ignoreZebraProjectIds : null,
-                $ignoreIssueKeys,
-                $from,
-                $to,
-                true // include partial frames
-            );
-
-            // Filter by local project entity keys if specified
-            if (!empty($localProjectKeys) || !empty($ignoreLocalProjectKeys)) {
-                $frames = array_filter($frames, function ($frame) use ($localProjectKeys, $ignoreLocalProjectKeys) {
-                    $frameProjectKey = $frame->activity->projectEntityKey;
-
-                    // Filter by local project keys
-                    if (!empty($localProjectKeys)) {
-                        $matches = false;
-                        foreach ($localProjectKeys as $projectKey) {
-                            if (
-                                $frameProjectKey->source === $projectKey->source
-                                && $frameProjectKey->toString() === $projectKey->toString()
-                            ) {
-                                $matches = true;
-                                break;
-                            }
-                        }
-                        if (!$matches) {
-                            return false;
-                        }
-                    }
-
-                    // Ignore local project keys
-                    if (!empty($ignoreLocalProjectKeys)) {
-                        foreach ($ignoreLocalProjectKeys as $projectKey) {
-                            if (
-                                $frameProjectKey->source === $projectKey->source
-                                && $frameProjectKey->toString() === $projectKey->toString()
-                            ) {
-                                return false;
-                            }
-                        }
-                    }
-
-                    return true;
-                });
-            }
-
-            // Add current frame if requested
-            if ($includeCurrent) {
-                $currentFrame = $this->frameRepository->getCurrent();
-                if ($currentFrame !== null) {
-                    $frames[] = $currentFrame;
-                }
-            }
 
             // Filter to local projects only if --local option is set
             $localOnly = $input->getOption('local');
@@ -204,58 +91,15 @@ class LogCommand extends Command
             $outputFormat = $this->getOutputFormat($input);
             $outputContent = $this->formatOutput($frames, $from, $to, $outputFormat, $reverse);
 
-            // Display output
-            $usePager = $this->shouldUsePager($input);
-            if ($usePager && $outputFormat === 'plain') {
-                try {
-                    $this->displayViaPager($outputContent, $output);
-                } catch (\Exception $e) {
-                    // If pager fails, fall back to direct output
-                    $io->writeln($outputContent);
-                }
-            } else {
-                $io->writeln($outputContent);
-            }
+            $this->display($outputContent, $output, $outputFormat === 'plain' && $this->shouldUsePager($input));
 
             return Command::SUCCESS;
         } catch (\Exception $e) {
-            $io->writeln('<fg=red>An error occurred: ' . $e->getMessage() . '</fg=red>');
+            (new SymfonyStyle($input, $output))->getErrorStyle()->error(
+                PlainText::removeControlSequences($e->getMessage())
+            );
             return Command::FAILURE;
         }
-    }
-
-    /**
-     * Override date range parsing for LogCommand-specific behavior.
-     * LogCommand uses addDay()->startOfDay() for end dates and parses dates in UTC.
-     */
-    protected function getYearEndDate(Carbon $now): Carbon
-    {
-        return $now->copy()->addYear()->startOfYear();
-    }
-
-    protected function getMonthEndDate(Carbon $now): Carbon
-    {
-        return $now->copy()->addMonth()->startOfMonth();
-    }
-
-    protected function getWeekEndDate(Carbon $now): Carbon
-    {
-        return $now->copy()->addWeek()->startOfWeek();
-    }
-
-    protected function getDayEndDate(Carbon $now): Carbon
-    {
-        return $now->copy()->addDay()->startOfDay();
-    }
-
-    protected function getDefaultToDate(Carbon $now): Carbon
-    {
-        return $now->copy()->addDay()->startOfDay();
-    }
-
-    protected function shouldParseDatesInUtc(): bool
-    {
-        return true;
     }
 
     /**
@@ -343,9 +187,9 @@ class LogCommand extends Command
                 $frame->uuid,
                 $startLocal->toIso8601String(),
                 $stopLocal?->toIso8601String() ?? '',
-                $this->escapeCsv($this->getProjectName($frame)),
-                $this->escapeCsv($frame->activity->name),
-                $this->escapeCsv(implode(', ', $frame->issueKeys))
+                Csv::escape($this->getProjectName($frame)),
+                Csv::escape($frame->activity->name),
+                Csv::escape(implode(', ', $frame->issueKeys))
             );
         }
 
@@ -416,6 +260,11 @@ class LogCommand extends Command
         }
 
         return implode("\n", $lines);
+    }
+
+    protected function getFrameRepository(): FrameRepositoryInterface
+    {
+        return $this->frameRepository;
     }
 
     /**
@@ -510,7 +359,10 @@ class LogCommand extends Command
 
         foreach ($rows as $row) {
             // Wrap description
-            $descriptionLines = $this->wrapDescription($row['description'], $descriptionWidth);
+            $descriptionLines = $this->wrapDescription(
+                PlainText::removeControlSequences($row['description']),
+                $descriptionWidth
+            );
 
             // Create rows for each description line
             foreach ($descriptionLines as $lineIndex => $descriptionLine) {
@@ -520,8 +372,8 @@ class LogCommand extends Command
                         $row['uuid'],
                         $row['timeFrame'],
                         $row['duration'],
-                        $row['activity'],
-                        $descriptionLine,
+                        PlainText::format($row['activity']),
+                        PlainText::format($descriptionLine),
                     ]);
                 } else {
                     // Subsequent lines only show description (other columns empty)
@@ -530,7 +382,7 @@ class LogCommand extends Command
                         '',
                         '',
                         '',
-                        $descriptionLine,
+                        PlainText::format($descriptionLine),
                     ]);
                 }
             }
@@ -590,79 +442,6 @@ class LogCommand extends Command
         }
 
         return $lines;
-    }
-
-    /**
-     * Resolve project identifiers (names, UUIDs, or IDs) to entity keys.
-     *
-     * @param array<string> $identifiers
-     * @param SymfonyStyle $io
-     * @return array<EntityKeyInterface>|null
-     */
-    private function resolveProjectIdentifiers(array $identifiers, SymfonyStyle $io): ?array
-    {
-        if (empty($identifiers)) {
-            return null;
-        }
-
-        $entityKeys = [];
-        foreach ($identifiers as $identifier) {
-            $entityKey = $this->resolveProjectIdentifier($identifier, $io);
-            if ($entityKey !== null) {
-                $entityKeys[] = $entityKey;
-            }
-        }
-
-        return !empty($entityKeys) ? $entityKeys : null;
-    }
-
-    /**
-     * Resolve a single project identifier to an entity key.
-     *
-     * @param string $identifier Project name, UUID, or ID
-     * @param SymfonyStyle $io
-     * @return EntityKeyInterface|null
-     */
-    private function resolveProjectIdentifier(string $identifier, SymfonyStyle $io): ?EntityKeyInterface
-    {
-        // Try as UUID first (for local projects)
-        if (strlen($identifier) === 8 && ctype_xdigit($identifier) && !ctype_digit($identifier)) {
-            try {
-                $entityKey = EntityKey::local($identifier);
-                $project = $this->projectRepository->get($entityKey);
-                if ($project !== null) {
-                    return $entityKey;
-                }
-            } catch (\InvalidArgumentException $e) {
-                // Not a valid UUID, continue
-            }
-        }
-
-        // Try as integer ID (for Zebra projects)
-        if (ctype_digit($identifier)) {
-            $entityKey = EntityKey::zebra((int) $identifier);
-            $project = $this->projectRepository->get($entityKey);
-            if ($project !== null) {
-                return $entityKey;
-            }
-        }
-
-        // Try by name
-        $projects = $this->projectRepository->getByNameLike($identifier);
-        if (!empty($projects)) {
-            // If exact match found, return its entity key
-            foreach ($projects as $project) {
-                if (strcasecmp(trim($project->name), trim($identifier)) === 0) {
-                    return $project->entityKey;
-                }
-            }
-            // If single match, return its entity key
-            if (count($projects) === 1) {
-                return reset($projects)->entityKey;
-            }
-        }
-
-        return null;
     }
 
     public function complete(CompletionInput $input, CompletionSuggestions $suggestions): void

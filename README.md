@@ -206,6 +206,16 @@ zebra timesheet:push
 - **aggregate** - Display a report aggregated by day
 - **log** - Display each recorded session during a given timespan
 
+All three commands share these options:
+
+- `--project` and `--ignore-project` accept a name, a unique part of a name, an ID or a UUID, also of closed projects. A value that matches no project or several projects is an error.
+- `--current` includes the running frame. `report` and `aggregate` count its time until now.
+- `--csv` and `--json` print times in your local time zone. Durations are in seconds.
+
+`report --csv` lists the same time per project, per activity and per issue key. The last column, `level`, contains `project`, `activity` or `issue_key`. Add up the rows of one level only.
+
+Warnings and errors are printed to stderr. The pager only opens if the output is a terminal.
+
 #### User & Configuration
 
 - **user** - Display current user information or initialize a new user

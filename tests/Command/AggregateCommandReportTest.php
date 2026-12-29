@@ -70,21 +70,6 @@ class AggregateCommandReportTest extends TestCase
         $this->assertSame([3600, 9900], $times);
     }
 
-    public function testCurrentFrameWithoutDurationDoesNotCount(): void
-    {
-        $current = TestEntityFactory::createActiveFrame(
-            startTime: Carbon::parse('2026-01-05 18:00:00'),
-            activity: $this->remote
-        );
-
-        $reports = json_decode(
-            $this->aggregate($this->frames(), ['--json' => true, '--current' => true], $current),
-            true
-        );
-
-        $this->assertSame(13500, $reports[0]['time']);
-    }
-
     /**
      * @return array<Frame>
      */
@@ -112,14 +97,13 @@ class AggregateCommandReportTest extends TestCase
      * @param array<Frame> $frames
      * @param array<string, bool> $options
      */
-    private function aggregate(array $frames, array $options = [], Frame|null $current = null): string
+    private function aggregate(array $frames, array $options = []): string
     {
         $timezone = $_SERVER['TZ'];
         $_SERVER['TZ'] = date_default_timezone_get();
         try {
             $frameRepository = $this->createStub(FrameRepositoryInterface::class);
             $frameRepository->method('filter')->willReturn($frames);
-            $frameRepository->method('getCurrent')->willReturn($current);
             $projectRepository = $this->createStub(ProjectRepositoryInterface::class);
             $projectRepository->method('get')->willReturn(
                 TestEntityFactory::createProject(EntityKey::zebra(100), 'Website')
