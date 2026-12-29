@@ -601,6 +601,8 @@ If a command stops with the message that a file is damaged, Zebra could not read
 
 This project is licensed under the GNU General Public License v3.0 (GPL-3.0). See the [LICENSE](LICENSE) file for details.
 
+An [additional permission](LICENSE-EXCEPTION.md) allows combining Zebra with the PHP runtime, as in the standalone executables.
+
 ## Author
 
 Trent Crawford (trent.crawford+zebra@liip.ch)
