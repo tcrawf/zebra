@@ -47,7 +47,7 @@ cd zebra
 Or specify a specific version:
 
 ```bash
-composer create-project tcrawf/zebra:1.0.0
+composer create-project tcrawf/zebra:2.0.0
 ```
 
 ### From Source
@@ -91,7 +91,7 @@ zebra self-update --check  # only check whether there is a newer one
 
 The download is compared with the checksum that GitHub publishes for it and started once before it replaces the installed file. If anything fails, the installed version stays in place.
 
-`self-update` was added after version 1.0.0. To update an older installation, or to install unreleased changes, update the source and run `./bin/zebra install` again.
+`self-update` was added in version 2.0.0. To update an older installation, or to install unreleased changes, update the source and run `./bin/zebra install` again.
 
 ### Configuration
 
