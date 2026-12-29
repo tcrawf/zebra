@@ -133,8 +133,14 @@ jobs:
           "$zebra" status
           "$zebra" config user.id 1
           "$zebra" backup
-          # Needs HTTPS, so it also checks that the certificates of the system are found
-          "$zebra" self-update --check
+          # Needs HTTPS, so it also checks that the certificates of the system are found. GitHub often refuses
+          # requests from the shared addresses of the runners: HTTPS worked in this case too.
+          if ! output=$("$zebra" self-update --check 2>&1); then
+            echo "$output"
+            grep -E 'GitHub refused the request \(HTTP (403|429)\)' <<< "$output"
+          else
+            echo "$output"
+          fi
 
       - name: Test install
         env:
