@@ -212,6 +212,14 @@ class RestoreCommand extends Command
                 'Get them back with "zebra timesheet:pull", or delete them in Zebra.'
             );
             $this->listTimesheets($io, $links->onlyInZebra);
+
+            // The frames are linked only in the local file, not in Zebra
+            if (array_filter(array_column($links->onlyInZebra, 'frameUuids')) !== []) {
+                $io->warning(
+                    'Pulled timesheets have no link to their frames. Do not run "zebra timesheet:from-frames" for ' .
+                    'the dates above as long as these timesheets are in Zebra: it would create them again.'
+                );
+            }
         }
     }
 

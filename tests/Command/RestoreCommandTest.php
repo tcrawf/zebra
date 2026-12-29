@@ -451,6 +451,42 @@ class RestoreCommandTest extends TestCase
         $this->assertStringNotContainsString('Never pushed', $display);
     }
 
+    public function testTimesheetsKeepTheirSyncFlag(): void
+    {
+        $this->writeData('timesheets.json', (string) json_encode([
+            'abcdef01' => ['uuid' => 'abcdef01', 'zebraId' => null, 'doNotSync' => true],
+            'abcdef02' => ['uuid' => 'abcdef02', 'zebraId' => null, 'doNotSync' => false],
+        ]));
+        $this->writeData('backups/timesheets-old.json', (string) json_encode([
+            'abcdef01' => ['uuid' => 'abcdef01', 'zebraId' => null, 'doNotSync' => false],
+            'abcdef02' => ['uuid' => 'abcdef02', 'zebraId' => null, 'doNotSync' => true],
+            'abcdef03' => ['uuid' => 'abcdef03', 'zebraId' => null, 'doNotSync' => true],
+        ]));
+
+        $this->commandTester->execute(['backup' => 'timesheets-old.json', '--type' => 'timesheets']);
+
+        $this->assertSame(
+            ['abcdef01' => true, 'abcdef02' => false, 'abcdef03' => true],
+            array_column($this->readData('timesheets.json'), 'doNotSync', 'uuid')
+        );
+    }
+
+    public function testWarnsThatFramesOfPulledTimesheetsAreNotLinked(): void
+    {
+        $this->writeData('backups/timesheets-old.json', '{}');
+        foreach ([['abcdef99'], []] as $frameUuids) {
+            $this->writeData('timesheets.json', (string) json_encode([
+                'abcdef01' => ['uuid' => 'abcdef01', 'zebraId' => 1001, 'frameUuids' => $frameUuids],
+            ]));
+
+            $this->commandTester->execute(['backup' => 'timesheets-old.json', '--type' => 'timesheets']);
+
+            $display = $this->commandTester->getDisplay();
+            $this->assertStringContainsString('Zebra ID 1001', $display);
+            $this->assertSame($frameUuids !== [], str_contains($display, 'timesheet:from-frames'));
+        }
+    }
+
     public function testWarnsAboutDuplicatesWhenCurrentTimesheetsAreDamaged(): void
     {
         $this->writeData('timesheets.json', '{"abcdef01"');
