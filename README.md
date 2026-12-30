@@ -74,7 +74,7 @@ curl -fLO https://github.com/tcrawf/zebra/releases/latest/download/zebra.phar
 php zebra.phar install
 ```
 
-`install` copies the file to `~/.local/bin/zebra` (on Windows: `bin\zebra.exe` in your user directory), sets up the autocompletion of Bash or Zsh and offers to set up the connection to Zebra. Afterwards, you can delete the downloaded file.
+`install` copies the file to `~/.local/bin/zebra` (on Windows: `bin\zebra.exe` in your user directory), offers to add this directory to your PATH, sets up the autocompletion of Bash or Zsh and offers to set up the connection to Zebra. Afterwards, you can delete the downloaded file.
 
 The executables are not signed. If you download them with a browser, the system may block them:
 
@@ -122,7 +122,7 @@ This will build the PHAR (if needed) and install the `zebra` executable to:
 - `~/.local/bin/zebra` on Unix/Linux/macOS
 - `~/bin/zebra` on Windows
 
-Make sure the install directory is in your PATH.
+The installation offers to add this directory to your PATH. Open a new terminal afterwards.
 
 ### Updating
 

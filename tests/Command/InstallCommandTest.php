@@ -243,63 +243,32 @@ class InstallCommandTest extends TestCase
         }
     }
 
-    public function testWarnsWhenNotInPath(): void
+    public function testInstallDirectoryIsAddedToPath(): void
     {
-        // Set HOME to temp directory but don't add install dir to PATH
-        putenv('HOME=' . $this->tempDir);
-        $originalPath = getenv('PATH') ?: '';
         putenv('PATH=/usr/bin:/bin');
+        $download = $this->createZebra('zebra.phar', Version::getVersion());
 
-        try {
-            // Check if build/zebra exists
-            $projectRoot = dirname(__DIR__, 2);
-            $buildPhar = $projectRoot . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . 'zebra';
+        $tester = $this->installDownload($download, new ZebraLauncher(), ['yes', 'yes']);
+        $this->assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
+        $this->assertStringContainsString('has been added to your PATH', $tester->getDisplay());
+        $this->assertMatchesRegularExpression('/Open a new terminal[^\[]*$/', $tester->getDisplay());
 
-            if (!file_exists($buildPhar)) {
-                $this->markTestSkipped('build/zebra does not exist. Run composer run build first.');
-            }
+        // The same terminal still has the old PATH, but the line must not be added twice
+        $this->installDownload($download, new ZebraLauncher(), ['yes', 'yes']);
+        $line = sprintf('export PATH="$PATH:%s"', dirname($this->getInstalledPath()));
+        $this->assertSame(1, substr_count((string) file_get_contents($this->tempDir . '/.bashrc'), $line));
+    }
 
-            // Determine expected install directory
-            $installDir = $this->tempDir . DIRECTORY_SEPARATOR . '.local' . DIRECTORY_SEPARATOR . 'bin';
-            if (PHP_OS_FAMILY === 'Windows') {
-                $installDir = $this->tempDir . DIRECTORY_SEPARATOR . 'bin';
-            }
+    public function testPathIsNotChangedWithoutConfirmation(): void
+    {
+        putenv('PATH=/usr/bin:/bin');
+        $download = $this->createZebra('zebra.phar', Version::getVersion());
 
-            $targetPath = $installDir . DIRECTORY_SEPARATOR . 'zebra';
+        $tester = $this->installDownload($download, new ZebraLauncher(), ['no', 'no']);
 
-            // Clean up any existing installation
-            if (file_exists($targetPath)) {
-                unlink($targetPath);
-            }
-            if (is_dir($installDir)) {
-                $this->removeDirectory($installDir);
-            }
-
-            // Execute the install command
-            $this->commandTester->execute([], ['interactive' => false]);
-
-            // Should succeed but warn about PATH
-            $this->assertEquals(0, $this->commandTester->getStatusCode());
-            $output = $this->commandTester->getDisplay();
-            // Check for the warning message - normalize whitespace for comparison
-            $normalizedOutput = preg_replace('/\s+/', ' ', $output);
-            $this->assertStringContainsString('not in your PATH', $normalizedOutput);
-
-            // Clean up
-            if (file_exists($targetPath)) {
-                unlink($targetPath);
-            }
-            if (is_dir($installDir)) {
-                $this->removeDirectory($installDir);
-            }
-        } finally {
-            // Restore PATH even if test fails
-            if ($originalPath !== '') {
-                putenv('PATH=' . $originalPath);
-            } else {
-                putenv('PATH');
-            }
-        }
+        $this->assertSame(0, $tester->getStatusCode(), $tester->getDisplay());
+        $this->assertStringContainsString('add it to your PATH', $tester->getDisplay());
+        $this->assertFileDoesNotExist($this->tempDir . '/.bashrc');
     }
 
     public function testGetInstallDirectoryUnix(): void
@@ -626,15 +595,22 @@ class InstallCommandTest extends TestCase
         $this->assertStringContainsString('999.0.0', (string) file_get_contents($this->getInstalledPath()));
     }
 
-    private function installDownload(string $download, ZebraLauncherInterface $launcher): CommandTester
-    {
+    /**
+     * @param list<string> $answers Without answers, the installation is not interactive
+     */
+    private function installDownload(
+        string $download,
+        ZebraLauncherInterface $launcher,
+        array $answers = []
+    ): CommandTester {
         if (PHP_OS_FAMILY === 'Windows') {
             $this->markTestSkipped('This test is for Unix systems');
         }
 
         putenv('HOME=' . $this->tempDir);
         $tester = new CommandTester(new InstallCommand($launcher, $download));
-        $tester->execute([], ['interactive' => false]);
+        $tester->setInputs($answers);
+        $tester->execute([], ['interactive' => $answers !== []]);
 
         return $tester;
     }

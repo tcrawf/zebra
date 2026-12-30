@@ -168,6 +168,18 @@ jobs:
           cmp "$installed" "dist/$ASSET"
           "$installed" list --version
 
+      # The previous step has installed zebra twice
+      - name: Test PATH of new terminals
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          "Type: $($key.GetValueKind('Path'))"
+          $entries = @($key.GetValue('Path') -split ';')
+          $entries
+          $installed = @($entries | Where-Object { Test-Path "$_\zebra.exe" })
+          if ($installed.Count -ne 1) { throw "Found zebra in $($installed.Count) directories of the PATH" }
+
       # Windows ignores the case, but the PHP runtime needs the exact path: see scripts/phar-stub.php
       - name: Test other spelling of the path
         if: runner.os == 'Windows'

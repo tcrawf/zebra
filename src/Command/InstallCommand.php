@@ -11,6 +11,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 use Tcrawf\Zebra\Config\EnvFile;
 use Tcrawf\Zebra\Config\EnvironmentSource;
 use Tcrawf\Zebra\FileStorage\HomeDirectoryTrait;
+use Tcrawf\Zebra\Process\WindowsUserPath;
 use Tcrawf\Zebra\Process\ZebraLauncher;
 use Tcrawf\Zebra\Process\ZebraLauncherInterface;
 use Tcrawf\Zebra\Update\Distribution;
@@ -100,29 +101,17 @@ class InstallCommand extends Command
                 }
             }
 
-            // Check if install directory is in PATH
-            if (!$this->isInPath($installDir)) {
-                $io->warning(sprintf('The install directory "%s" is not in your PATH.', $installDir));
-                $io->writeln('');
-                $io->writeln('To use zebra from anywhere, add it to your PATH:');
-                $io->writeln('');
-
-                if (PHP_OS_FAMILY === 'Windows') {
-                    // Not "setx PATH": it cuts off long values and mixes the paths of the system into those of the user
-                    $io->writeln('  Run this in PowerShell, then open a new terminal:');
-                    $io->writeln("    \$path = [Environment]::GetEnvironmentVariable('Path', 'User')");
-                    $io->writeln(sprintf(
-                        "    [Environment]::SetEnvironmentVariable('Path', \"\$path;%s\", 'User')",
-                        $installDir
-                    ));
-                } else {
-                    $shellConfig = $this->getShellConfigFile();
-                    $io->writeln(sprintf('  Add this line to %s:', $shellConfig));
-                    $io->writeln(sprintf('    export PATH="$PATH:%s"', $installDir));
-                }
-                $io->writeln('');
-            } else {
+            $nextTerminalHint = null;
+            if ($this->isInPath($installDir)) {
                 $io->info('Install directory is already in your PATH.');
+            } elseif (
+                $io->confirm(sprintf('Add %s to your PATH, so that you can use zebra from anywhere?', $installDir))
+                && $this->addToPath($installDir)
+            ) {
+                $io->success('The install directory has been added to your PATH.');
+                $nextTerminalHint = 'Open a new terminal to use zebra, this one does not know the new PATH yet.';
+            } else {
+                $this->showPathInstructions($installDir, $io);
             }
 
             // Set up bash autocompletion on Unix systems
@@ -132,11 +121,53 @@ class InstallCommand extends Command
 
             $this->offerSetup($targetPath, $io);
 
+            // As last message, otherwise the setup moves it out of sight
+            if ($nextTerminalHint !== null) {
+                $io->note($nextTerminalHint);
+            }
+
             return Command::SUCCESS;
         } catch (\Exception $e) {
             $io->error(sprintf('Installation failed: %s', PlainText::removeControlSequences($e->getMessage())));
             return Command::FAILURE;
         }
+    }
+
+    private function addToPath(string $installDir): bool
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            return WindowsUserPath::add(str_replace('/', '\\', $installDir));
+        }
+
+        $shellConfigPath = $this->getShellConfigFilePath();
+        $line = $this->getPathLine($installDir);
+        // It is already there if zebra was installed before in the same terminal
+        if (is_file($shellConfigPath) && str_contains((string) file_get_contents($shellConfigPath), $line)) {
+            return true;
+        }
+
+        return @file_put_contents($shellConfigPath, "\n# Zebra CLI\n{$line}\n", FILE_APPEND) !== false;
+    }
+
+    private function getPathLine(string $installDir): string
+    {
+        return sprintf('export PATH="$PATH:%s"', $installDir);
+    }
+
+    private function showPathInstructions(string $installDir, SymfonyStyle $io): void
+    {
+        $io->warning(sprintf('The install directory "%s" is not in your PATH.', $installDir));
+        $io->writeln('To use zebra from anywhere, add it to your PATH:');
+        $io->writeln('');
+        if (PHP_OS_FAMILY === 'Windows') {
+            $io->writeln('  Search for "environment variables" in the start menu.');
+            $io->writeln('  Open "Edit environment variables for your account" and add the directory to "Path".');
+            $io->writeln('  Then open a new terminal.');
+        } else {
+            $io->writeln(sprintf('  Add this line to %s:', $this->getShellConfigFile()));
+            $io->writeln('    ' . $this->getPathLine($installDir));
+        }
+        $io->writeln('');
     }
 
     private function confirmReplacement(string $targetPath, SymfonyStyle $io): bool
