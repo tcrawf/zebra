@@ -9,7 +9,7 @@ namespace Tcrawf\Zebra;
  */
 final class Version
 {
-    public const string VERSION = '2.1.0-rc.4';
+    public const string VERSION = '2.1.0';
 
     /**
      * Get the current application version.

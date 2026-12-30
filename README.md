@@ -91,7 +91,7 @@ cd zebra
 Or specify a specific version:
 
 ```bash
-composer create-project tcrawf/zebra:2.0.1
+composer create-project tcrawf/zebra:2.1.0
 ```
 
 ### From Source
