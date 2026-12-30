@@ -5,6 +5,9 @@ declare(strict_types=1);
 
 use Tcrawf\Zebra\Command\Application;
 
+// Without a php.ini, e.g. in the standalone executables, PHP allows 128 MB. The list of all projects can need more.
+ini_set('memory_limit', '-1');
+
 // bootstrap.php is automatically loaded via composer.json autoload.files
 // Find vendor/autoload.php
 // Works when running directly from package, when installed as dependency, or as PHAR

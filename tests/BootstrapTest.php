@@ -42,15 +42,39 @@ class BootstrapTest extends TestCase
         $this->assertSame('', $errorOutput);
     }
 
+    public function testMemoryIsNotLimited(): void
+    {
+        $script = tempnam(sys_get_temp_dir(), 'zebra_test_');
+        $this->assertIsString($script);
+        file_put_contents(
+            $script,
+            '<?php register_shutdown_function(fn() => fwrite(STDERR, ini_get("memory_limit")));'
+        );
+
+        try {
+            [$exitCode, , $errorOutput] = $this->runZebra(
+                ['list', '--version'],
+                [],
+                ['-d', 'memory_limit=128M', '-d', 'auto_prepend_file=' . $script]
+            );
+        } finally {
+            unlink($script);
+        }
+
+        $this->assertSame(0, $exitCode, $errorOutput);
+        $this->assertSame('-1', $errorOutput);
+    }
+
     /**
      * @param list<string> $arguments
      * @param array<string, string> $environment
+     * @param list<string> $phpOptions
      * @return array{int, string, string} Exit code, output and error output
      */
-    private function runZebra(array $arguments, array $environment): array
+    private function runZebra(array $arguments, array $environment, array $phpOptions = []): array
     {
         $process = proc_open(
-            [PHP_BINARY, dirname(__DIR__) . '/bin/zebra', ...$arguments],
+            [PHP_BINARY, ...$phpOptions, dirname(__DIR__) . '/bin/zebra', ...$arguments],
             [['file', '/dev/null', 'r'], ['pipe', 'w'], ['pipe', 'w']],
             $pipes,
             null,
